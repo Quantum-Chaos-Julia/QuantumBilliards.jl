@@ -346,6 +346,77 @@ selects the corresponding direct CFIE Taylor kernel.
     return _kernel_taylor!(_loop_solver(solver,cb),w,cache.comp_pts[cb],xi,yi,k,p,jb)
 end
 
+"""
+    _taylor_cache(solver::BarrierBIMSolver, pts)
+
+Geometry data for analytic Taylor evaluation of the barrier Fredholm matrix: the
+output of `_bim_geometry` (component offsets and slices, outer geometry cache and
+Kress matrix, folded barrier Kress matrices, barrier lengths) together with the
+global-to-component maps `g2c`, `g2l`.
+"""
+function _taylor_cache(solver::BarrierBIMSolver, pts)
+    geom = _bim_geometry(solver,pts)
+    g2c,g2l = _composite_global_to_local(geom.offs)
+    return (;solver,pts,geom...,Rmat=geom.R_outer,G=geom.G_outer,g2c,g2l,N=length(pts.xy))
+end
+
+# Taylor coefficients of the smooth barrier-source entry `h(i/2)H₀⁽¹⁾(kr)` in place of `a`.
+@inline function _barrier_cross_single_taylor!(w::TaylorWorkspace, pb, xi::Float64, yi::Float64, k::Float64, p::Int, j::Int)::Vector{ComplexF64}
+    xj,yj = pb.xy[j]; r = hypot(xi-xj,yi-yj); r2 = r*r; z = k*r
+    h0 = _bim_hankelh1(0,z); h1 = _bim_hankelh1(1,z)
+    radial0_taylor!(w.yH0,k,r2,p,h0,-r*h1)
+    c = pb.ws[j]*(im/2)
+    a = w.a
+    @inbounds @simd for l = 1:p+1
+        a[l] = c*w.yH0[l]
+    end
+    return a
+end
+
+# Taylor coefficients of the barrier single-layer entry S_ij, matching `_barrier_slp_block!`:
+# for i≠j, S = -(Rf - h·lsum)/(2π)·J₀(kr) + h(i/2)H₀⁽¹⁾(kr); the diagonal is
+# S_ii = Rf_ii m1 + h[i/2 - γ/π - (ln(k²/4) + ln(L²/16))/(2π)] with m1 = -1/(2π).
+@inline function _barrier_slp_taylor!(w::TaylorWorkspace, pb, Rf::Matrix{Float64}, L::Float64, k::Float64, p::Int, i::Int, j::Int)::Vector{ComplexF64}
+    a = w.a; fill!(a,0); invtwopi = inv(2π); h = pb.ws[1]
+    if i == j
+        c = -Rf[i,i]*invtwopi + h*(im/2 - Base.MathConstants.eulergamma/π - invtwopi*(log(L^2/16) - log(4)))
+        a_log = -h/π
+        a[1] = c + a_log*log(k)
+        @inbounds for n = 1:p
+            a[n+1] = a_log*(-1)^(n+1)/(n*k^n)
+        end
+        return a
+    end
+    xi,yi = pb.xy[i]; xj,yj = pb.xy[j]; r = hypot(xi-xj,yi-yj); r2 = r*r; z = k*r
+    h0 = _bim_hankelh1(0,z); h1 = _bim_hankelh1(1,z)
+    j0 = _bim_besselj(0,z,h0); j1 = _bim_besselj(1,z,h1)
+    radial0_taylor!(w.yH0,k,r2,p,h0,-r*h1)
+    radial0_taylor!(w.yJ0,k,r2,p,j0,-r*j1)
+    lsum = log(4*sin((pb.ts[i]-pb.ts[j])/2)^2) + log(4*sin((pb.ts[i]+pb.ts[j])/2)^2)
+    cJ = -(Rf[i,j] - h*lsum)*invtwopi; cH = h*(im/2)
+    @inbounds @simd for l = 1:p+1
+        a[l] = cJ*w.yJ0[l] + cH*w.yH0[l]
+    end
+    return a
+end
+
+# Raw kernel of the barrier Fredholm matrix. Outer targets and sources use the CFIE kernels.
+# Barrier-source entries are the single-layer entries S; since `_fredholm_taylor!` returns I - K,
+# the barrier diagonal carries an extra +1 so that A_ii = -S_ii.
+@inline function _kernel_taylor!(solver::BarrierBIMSolver, w::TaylorWorkspace, cache, pts, k::Float64, p::Int, gi::Int, gj::Int)::Vector{ComplexF64}
+    ca = cache.g2c[gi]; cb = cache.g2c[gj]; ia = cache.g2l[gi]; jb = cache.g2l[gj]
+    cs = solver.outer_solver
+    if ca == cb
+        ca == 1 && return _kernel_taylor!(cs,w,cache.comp_pts[1],cache.Rmat,cache.G,k,p,ia,jb)
+        a = _barrier_slp_taylor!(w,cache.comp_pts[ca],cache.Rfs[ca-1],cache.Ls[ca-1],k,p,ia,jb)
+        ia == jb && (a[1] += 1)
+        return a
+    end
+    xi,yi = cache.comp_pts[ca].xy[ia]
+    cb == 1 && return _kernel_taylor!(cs,w,cache.comp_pts[1],xi,yi,k,p,jb)
+    return _barrier_cross_single_taylor!(w,cache.comp_pts[cb],xi,yi,k,p,jb)
+end
+
 ################################################################################
 # FREDHOLM TAYLOR COEFFICIENTS
 # The methods above return the raw BIM operator

@@ -15,14 +15,15 @@
 #     block symmetric, cross blocks equal the smooth Green's function kernels written out), complex k, geometry reuse, threaded = serial,
 #     solve / solve_vect tension at an even mode-matching level far below the tension off a level;
 #   * the Chebyshev entries of Beyn: tune_cheb_config returns cfg, _construct_matrices_multi_k_cheb throws.
+#   * the Taylor backend (src/solvers/taylor/bim_kernels_recurrence.jl): _taylor_cache layout, _construct_matrices_multi_k_taylor equals the direct matrices block by block (complex and real k, diagonals, threaded, (R, nq) form).
 # Helper definitions use the prefix `bb_`.
 
-using LinearAlgebra: dot, norm, issymmetric, svdvals
+using LinearAlgebra: dot, norm, issymmetric, svdvals, diag
 using BilliardGeometry: RectangleBarrierBilliard, barrier_curves
 using SpecialFunctions: hankelh1
 using QuantumBilliards: _barrier_node_count, _barrier_component_points, _composite_offsets, _bim_geometry, _barrier_slp_block!,
     _barrier_cross_single_entry, _barrier_fredholm_full!, _composite_cross_kernel_entry, tune_cheb_config,
-    _construct_matrices_multi_k_cheb, ChebyshevConfig
+    _construct_matrices_multi_k_cheb, ChebyshevConfig, _construct_matrices_multi_k_taylor
 
 bb_billiard() = RectangleBarrierBilliard(1.0, 0.8; h = 0.9)
 bb_cfie(b) = CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2))
@@ -308,4 +309,66 @@ end
     cfg = ChebyshevConfig()
     @test tune_cheb_config(s, bb_pts, bb_k, cfg) === cfg
     @test_throws ErrorException _construct_matrices_multi_k_cheb(s, bb_pts, ComplexF64[bb_k + 0im], cfg)
+end
+
+# Taylor backend: the matrices expanded about k0 reproduce the direct matrices at nearby complex and real wavenumbers, block by block
+# (the direct matrix is the reference; the expansion error is bounded by a Taylor remainder, relative 1e-12 at R = 0.1 and p = 20).
+@testset "Taylor backend for BarrierBIMSolver" begin
+    s, pts = bb_s, bb_pts
+    k0 = bb_k
+    p = 20
+    outer, bar = 1:64, 65:80
+    blocks = (("outer-outer", outer, outer), ("outer-barrier", outer, bar), ("barrier-outer", bar, outer), ("barrier-barrier", bar, bar))
+
+    @testset "_taylor_cache" begin
+        cache = QuantumBilliards._taylor_cache(s, pts)
+        @test cache.N == 80
+        @test cache.g2c == vcat(fill(1, 64), fill(2, 16))
+        @test cache.g2l == vcat(1:64, 1:16)
+        @test cache.solver === s
+    end
+
+    @testset "complex k: all blocks equal the direct matrices" begin
+        ks = k0 .+ 0.1 .* cis.(2pi .* (0:3) ./ 4)
+        Ts = _construct_matrices_multi_k_taylor(s, pts, k0, ks, p; multithreaded = false)
+        @test length(Ts) == 4
+        for (q, kq) in enumerate(ks)
+            D = construct_matrices(s, pts, kq; multithreaded = false)
+            @test Ts[q] isa Matrix{ComplexF64}
+            for (name, I, J) in blocks
+                @test norm(Ts[q][I, J] - D[I, J]) <= 1e-11 * norm(D[I, J])
+            end
+        end
+    end
+
+    @testset "real k" begin
+        ks = [k0 - 0.1, k0, k0 + 0.1]
+        Ts = _construct_matrices_multi_k_taylor(s, pts, k0, ks, p; multithreaded = false)
+        for (q, kq) in enumerate(ks)
+            D = construct_matrices(s, pts, kq; multithreaded = false)
+            @test norm(Ts[q] - D) <= 1e-11 * norm(D)
+        end
+        @test Ts[2] ≈ bb_A rtol = 1e-12                  # offset zero returns the matrix at k0
+    end
+
+    @testset "diagonals" begin
+        kq = k0 + 0.1im
+        T = only(_construct_matrices_multi_k_taylor(s, pts, k0, [kq], p; multithreaded = false))
+        D = construct_matrices(s, pts, kq; multithreaded = false)
+        @test maximum(abs, diag(T)[65:80] - diag(D)[65:80]) <= 1e-11 * maximum(abs, diag(D)[65:80])
+        @test maximum(abs, diag(T)[1:64] - diag(D)[1:64]) <= 1e-11 * maximum(abs, diag(D)[1:64])
+    end
+
+    @testset "threaded = serial and the (R, nq) form" begin
+        ks = k0 .+ 0.1 .* cis.(2pi .* (0:3) ./ 4)
+        Ts = _construct_matrices_multi_k_taylor(s, pts, k0, ks, p; multithreaded = false)
+        Tt = _construct_matrices_multi_k_taylor(s, pts, k0, ks, p; multithreaded = true)
+        @test all(norm(Tt[q] - Ts[q]) <= 1e-13 * norm(Ts[q]) for q in 1:4)
+        Tr = _construct_matrices_multi_k_taylor(s, pts, k0, 0.1, 4, p; multithreaded = false)
+        @test all(norm(Tr[q] - Ts[q]) <= 1e-12 * norm(Ts[q]) for q in 1:4)
+    end
+
+    @testset "Chebyshev entry still errors" begin
+        @test_throws ErrorException _construct_matrices_multi_k_cheb(s, pts, ComplexF64[k0 + 0im], ChebyshevConfig())
+    end
 end

@@ -37,3 +37,34 @@ using BilliardGeometry: RectangleBarrierBilliard
         end
     end
 end
+
+# solver: Beyn contour integral on the barrier Fredholm matrix (Taylor backend, default use_taylor = true)
+# kernel/basis: as above (CFIE outer, GlobalCornerGrading(kressq = 2), min_pts = 64, barrier block), scaling factor 16
+# billiard: RectangleBarrierBilliard(1.0, 0.8; h = 0.9), full frame
+# symmetry: None
+# reference: odd levels analytic half rectangle; even levels mode matching; same window and tolerances as the direct backend
+# functions to test: compute_spectrum, _construct_matrices_multi_k_taylor(::BarrierBIMSolver), solve(::BeynSolver)
+@testset "Beyn (barrier CFIE, Taylor) - Rectangle with barrier - Spectrum vs analytic odd and mode-matching even levels" begin
+    a, b, h = 1.0, 0.8, 0.9
+    billiard = RectangleBarrierBilliard(a, b; h=h)
+    sc = 16.0
+    cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2))
+    solver = BeynSolver(BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc))
+    @test solver.use_taylor
+    k1, k2 = 3.0, 8.8
+    data = compute_spectrum(solver, billiard, k1, k2; multithreaded=true, show_progress=false)
+    ks = sort(real.(data.k))
+
+    odd_ref = barrier_rectangle_spectrum(a, b, h, k1, k2; sector=:odd)
+    even_ref = barrier_rectangle_spectrum(a, b, h, k1, k2; sector=:even)
+    @test length(ks) == 15
+    @test all(abs.(data.k_im) .< BARRIER_BEYN_IMAG_TOL)
+
+    for (ref, tol, name) in ((odd_ref, BARRIER_BEYN_ODD_ATOL, "odd"), (even_ref, BARRIER_BEYN_EVEN_ATOL, "even"))
+        for kr in ref
+            close = filter(k -> abs(k - kr) < 0.004, ks)
+            @test length(close) == 1
+            @test isapprox(only(close), kr; atol=tol)
+        end
+    end
+end

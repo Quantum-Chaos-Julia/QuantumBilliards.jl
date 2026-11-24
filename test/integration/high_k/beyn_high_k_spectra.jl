@@ -376,3 +376,43 @@ HIGH_K_SLOW && @testset "Beyn high k (CFIE, GlobalCornerGrading, Taylor) - Squar
     @test all(data_fine.ten .< HIGH_K_TENSION_TOL)
     @test all(k1 .<= ks .<= k2)
 end
+
+using BilliardGeometry: RectangleBarrierBilliard
+
+# solver: Beyn contour integral
+# kernel/basis: CFIE outer boundary (GlobalCornerGrading(kressq=2), min_pts=64) + folded Kress barrier block, scaling factor 8
+#   for outer and barrier, Taylor backend
+# billiard: RectangleBarrierBilliard(1.0, 0.8; h=0.9), full frame (2.0 x 1.6 rectangle, Dirichlet barrier on x = 0, 0.9 long)
+# symmetry: None
+# reference: odd levels analytic half rectangle (barrier_rectangle_spectrum, sector=:odd); even levels mode matching (sector=:even,
+#   nmodes=400, Richardson-extrapolated). Window [100.0, 100.12] holds 5 levels: odd 100.00265, 100.02732; even 100.01568, 100.04385,
+#   100.09163 (edges at least 0.0026 from the nearest level).
+# Calibration (observed, scaling 8): odd error 2e-8, even error 1.4e-4 (worst, 100.0437 vs 100.0438), max tension 6e-11, max |Im k|
+#   2.8e-5; at scaling 6 the levels are off by up to 1.6e-3 (100.0010 for 100.0027), so 8 is the smallest usable factor. Mode matching
+#   at the default nmodes = 612 differs from nmodes = 1200 by 2e-6; the test uses nmodes = 400 for speed (Beyn time about 7 s).
+# functions to test: compute_spectrum, _construct_matrices_multi_k_taylor(::BarrierBIMSolver)
+@testset "Beyn high k (barrier CFIE, GlobalCornerGrading, Taylor) - Rectangle with barrier - k near 100" begin
+    a, b, h = 1.0, 0.8, 0.9
+    billiard = RectangleBarrierBilliard(a, b; h=h)
+    sc = 8.0
+    cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2))
+    kernel = BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc)
+    k1, k2 = 100.0, 100.12
+    data = high_k_beyn_spectrum(kernel, billiard, k1, k2)
+    ks = sort(real.(data.k))
+    odd_ref = barrier_rectangle_spectrum(a, b, h, k1, k2; sector=:odd)
+    even_ref = barrier_rectangle_spectrum(a, b, h, k1, k2; sector=:even, nmodes=400)
+    @test length(odd_ref) == 2
+    @test length(even_ref) == 3
+    @test length(ks) == 5
+    @test all(data.ten .< HIGH_K_TENSION_TOL)
+    @test all(abs.(data.k_im) .< BARRIER_BEYN_IMAG_TOL)
+    @test all(k1 .<= ks .<= k2)
+    for (ref, tol) in ((odd_ref, BARRIER_BEYN_ODD_ATOL), (even_ref, BARRIER_BEYN_EVEN_ATOL))
+        for kr in ref
+            close = filter(k -> abs(k - kr) < 0.004, ks)
+            @test length(close) == 1
+            @test isapprox(only(close), kr; atol=tol)
+        end
+    end
+end
