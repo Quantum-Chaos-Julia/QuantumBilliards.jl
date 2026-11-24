@@ -12,10 +12,10 @@
 #   * solve_state: one 80 x 80 matrix at k = 5 (off a level), structural checks only (sizes, unit Rellich value, ‖A x‖ = ten).
 # No eigen-solve beyond that single 80 x 80 factorization. Helper definitions use the prefix `bs_`.
 
-using LinearAlgebra: norm, dot, qr, Diagonal
+using LinearAlgebra: norm, dot, qr, Diagonal, svdvals
 using Random: MersenneTwister
 using BilliardGeometry: RectangleBarrierBilliard
-using QuantumBilliards: _barrier_null_vectors, _rellich, solve_state, _barrier_node_count
+using QuantumBilliards: _barrier_null_vectors, _rellich, solve_state, _barrier_node_count, fundamental_size, orbit_size
 
 bs_billiard() = RectangleBarrierBilliard(1.0, 0.8; h = 0.9)
 bs_solver(b) = BarrierBIMSolver(CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2)))
@@ -104,4 +104,88 @@ end
     @test _rellich(s, pts, u, k) ≈ 1 atol = 1e-12                 # u is Rellich-normalized
     A = construct_matrices(s, pts, k; multithreaded = false)
     @test norm(A * vec) ≈ ten rtol = 1e-8                         # tension is the residual of the right vector
+end
+
+# Symmetry-reduced states: outer CFIE solver with one reflection (character +1: barrier nodes carry unknowns, -1: outer boundary only).
+# Evidence (analytic / identity):
+#   * _bim_normal_derivative: the reduced left vector is expanded by the orbit phases from u_fund = w .* lvec ./ ds[fund], with w = 1 on the
+#     outer orbits and w = orbit size (2) on the barrier nodes (fixed points of the reflection; a barrier row represents one full row, an outer row two);
+#   * solve_state: the expanded density has full length, transforms as phi(Rx) = chi phi(x) over the orbits, is a null vector of the reduced matrix
+#     (norm(A x_fund) = ten) and u is Rellich-normalized.
+# One 48 x 48 (even) and one 32 x 32 (odd) factorization at scaling factor 6, no eigen-solve.
+using QuantumBilliards: _bim_normal_derivative, _barrier_symmetry_orbits
+
+bs_sym_solver(b, ch) = BarrierBIMSolver(CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2), sym_characters = ch))
+
+@testset "_bim_normal_derivative (BarrierBIMSolver, symmetry)" begin
+    b = bs_billiard()
+    rng = MersenneTwister(3)
+
+    @testset "even sector: barrier entries weighted by the orbit size" begin
+        s = bs_sym_solver(b, (1,))
+        pts = evaluate_points(s, b, 5.0)
+        o = _barrier_symmetry_orbits(Float64, s, pts)
+        lvec = randn(rng, ComplexF64, fundamental_size(o))
+        u = _bim_normal_derivative(s, pts, lvec, b)
+        @test length(u) == length(pts.xy)
+        w = ones(length(lvec)); w[33:end] .= orbit_size(o)
+        expected = [o.phase[q] * w[o.orbit_of[q]] * lvec[o.orbit_of[q]] / pts.ds[o.fundamental_indices[o.orbit_of[q]]] for q in 1:length(pts.xy)]
+        @test u ≈ expected rtol = 1e-13
+        bar = 65:80
+        @test u[bar] ≈ 2 .* lvec[33:48] ./ pts.ds[bar] rtol = 1e-13
+        outer_i = 1:64
+        @test u[outer_i] ≈ [lvec[o.orbit_of[q]] / pts.ds[o.fundamental_indices[o.orbit_of[q]]] for q in outer_i] rtol = 1e-13
+    end
+
+    @testset "odd sector: outer orbits only, characters on the mirror images" begin
+        s = bs_sym_solver(b, (-1,))
+        pts = evaluate_points(s, b, 5.0)
+        o = _barrier_symmetry_orbits(Float64, s, pts)
+        lvec = randn(rng, ComplexF64, fundamental_size(o))
+        u = _bim_normal_derivative(s, pts, lvec, b)
+        @test length(u) == 64
+        expected = [o.phase[q] * lvec[o.orbit_of[q]] / pts.ds[o.fundamental_indices[o.orbit_of[q]]] for q in 1:64]
+        @test u ≈ expected rtol = 1e-13
+        @test count(q -> o.phase[q] == -1, 1:64) == 32
+    end
+
+    @testset "no symmetry" begin
+        s = bs_solver(b)
+        pts = evaluate_points(s, b, 5.0)
+        lvec = randn(rng, ComplexF64, length(pts.xy))
+        @test _bim_normal_derivative(s, pts, lvec, b) == lvec ./ pts.ds
+    end
+end
+
+@testset "solve_state (BarrierBIMSolver, symmetry)" begin
+    b = bs_billiard()
+    for (ch, k, nfund) in (((1,), 3.3899, 48), ((-1,), 3.7047, 32))
+        s = bs_sym_solver(b, ch)
+        pts = evaluate_points(s, b, k)
+        o = _barrier_symmetry_orbits(Float64, s, pts)
+        ten, vec, u, bnd_norm = solve_state(s, pts, k, b; multithreaded = false)
+        @test length(vec) == length(pts.xy)                          # full expansion
+        @test length(u) == length(pts.xy)
+        @test fundamental_size(o) == nfund
+        @test ten isa Float64 && ten >= 0
+        @test bnd_norm isa Float64 && bnd_norm > 0
+        @test _rellich(s, pts, u, k) ≈ 1 atol = 1e-12
+        # density and u transform with the orbit phases
+        @test all(vec[q] ≈ o.phase[q] * vec[o.fundamental_indices[o.orbit_of[q]]] for q in eachindex(vec))
+        # the fundamental part is the unit null vector of the reduced matrix
+        A = construct_matrices(s, pts, k; multithreaded = false)
+        xf = vec[o.fundamental_indices]
+        @test norm(xf) ≈ 1 rtol = 1e-10
+        @test norm(A * xf) ≈ ten rtol = 1e-6
+        # inverse iteration (3 steps) gives a near-null vector: ‖A x‖ >= σmin, and small near a level (observed 1.6e-4 even, 5.3e-5 odd; σmin 6.8e-5, 5.0e-5)
+        @test ten >= minimum(svdvals(A)) * (1 - 1e-8)
+        @test ten < 1e-3
+    end
+
+    @testset "odd sector has no barrier unknowns" begin
+        s = bs_sym_solver(b, (-1,))
+        pts = evaluate_points(s, b, 3.7047)
+        @test maximum(pts.w_dm) == 1
+        @test length(pts.xy) == 64
+    end
 end

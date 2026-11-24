@@ -37,6 +37,7 @@ end
     run_file("integration/symmetry/reduced_cork_spectra.jl")
     run_file("integration/symmetry/rotation_spectra.jl")
     run_file("integration/symmetry/hole_sector_matrices.jl")
+    run_file("integration/symmetry/barrier_reflection_tension.jl")
 end
 
 # Symmetric holes: reduced composite solvers on billiards with SymmetricHole / SymmetrizedHoles. helpers.jl holds definitions

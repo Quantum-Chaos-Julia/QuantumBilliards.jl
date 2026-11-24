@@ -61,7 +61,7 @@ Construct a barrier boundary-integral solver from the CFIE solver of the outer
 boundary.
 
 ## Arguments
-* `outer_solver`: [`CombinedFieldIntegralEquationSolver`](@ref) assigned to the outer boundary; it must not use a symmetry reduction.
+* `outer_solver`: [`CombinedFieldIntegralEquationSolver`](@ref) assigned to the outer boundary. Its symmetry, if any, must be the single reflection about the axis containing the barriers with character `±1`.
 
 ## Keyword Arguments
 * `barrier_pts_scaling_factor`: Scaling factor of the barrier node count, by default that of `outer_solver`.
@@ -71,16 +71,21 @@ boundary.
 * `solver::BarrierBIMSolver`: Configured solver.
 
 ## Throws
-`ArgumentError` if `outer_solver` has a symmetry reduction, if the scaling factor is not positive or if `barrier_min_pts < 2`.
+`ArgumentError` if the symmetry of `outer_solver` is not a single reflection with character `±1`, if the scaling factor is not positive or if `barrier_min_pts < 2`.
 """
 function BarrierBIMSolver(outer_solver::CombinedFieldIntegralEquationSolver{T}; barrier_pts_scaling_factor::Real=outer_solver.pts_scaling_factor[1], barrier_min_pts::Int=16) where {T<:Real}
-    outer_solver.symmetry === nothing || throw(ArgumentError("BarrierBIMSolver does not support symmetry-reduced outer solvers"))
+    if outer_solver.symmetry !== nothing
+        (outer_solver.symmetry isa Union{AxisReflection,CompositeReflection} && length(outer_solver.sym_characters) == 1 && outer_solver.sym_characters[1] in (1, -1)) || throw(ArgumentError("BarrierBIMSolver supports only a single reflection symmetry with character ±1, got $(typeof(outer_solver.symmetry)) with characters $(outer_solver.sym_characters)"))
+    end
     barrier_pts_scaling_factor > 0 || throw(ArgumentError("barrier_pts_scaling_factor must be positive, got $barrier_pts_scaling_factor"))
     barrier_min_pts >= 2 || throw(ArgumentError("barrier_min_pts must be at least 2, got $barrier_min_pts"))
     return BarrierBIMSolver{T,typeof(outer_solver),typeof(outer_solver.symmetry),typeof(outer_solver.sym_characters)}(outer_solver, T(barrier_pts_scaling_factor), barrier_min_pts, outer_solver.symmetry, outer_solver.sym_characters)
 end
 
 _bim_numeric_type(::BarrierBIMSolver{T}) where {T} = T
+
+# Barriers lie on the reflection axis: they carry density only in the symmetric sector, in the antisymmetric sector the field vanishes on the axis and the barrier block is empty.
+_barrier_active(solver::BarrierBIMSolver) = solver.symmetry === nothing || solver.sym_characters[1] == 1
 
 @inline _barrier_node_count(solver::BarrierBIMSolver{T}, L::Real, k::Real) where {T<:Real} = max(solver.barrier_min_pts, round(Int, T(k) * T(L) * solver.barrier_pts_scaling_factor / 4))
 
@@ -144,16 +149,37 @@ function evaluate_points(solver::BarrierBIMSolver, billiard::Bi, k) where {Bi<:A
     length(loops) == 1 || throw(ArgumentError("BarrierBIMSolver requires a single outer boundary loop, got $(length(loops))"))
     outer = first(BilliardGeometry._reconstruct_curves(loops[1], billiard.symmetries))
     outer_solver = solver.outer_solver
-    comp_pts = Vector{BoundaryPoints{T}}(undef, 1 + length(barriers))
+    nb = _barrier_active(solver) ? length(barriers) : 0
+    comp_pts = Vector{BoundaryPoints{T}}(undef, 1 + nb)
     comp_pts[1] = _cfie_evaluate_points(outer_solver, outer_solver.grading, outer, kT)
-    @inbounds for (a, crv) in enumerate(barriers)
-        comp_pts[a+1] = _barrier_component_points(solver, crv, kT)
+    @inbounds for a in 1:nb
+        comp_pts[a+1] = _barrier_component_points(solver, barriers[a], kT)
     end
     return _merge_composite_points(comp_pts)
 end
 
-# Dimension of the Fredholm matrix: one unknown per outer node and per barrier node.
-boundary_matrix_size(::BarrierBIMSolver, pts::BoundaryPoints) = boundary_matrix_size(pts)
+# Symmetry orbit map of the merged discretization: the outer boundary is folded by the reflection, every barrier node is a fixed point and forms an orbit of its own with phase one.
+function _barrier_symmetry_orbits(::Type{T}, solver::BarrierBIMSolver, pts::BoundaryPoints{T}) where {T<:Real}
+    solver.symmetry === nothing && throw(ArgumentError("_barrier_symmetry_orbits requires a nontrivial symmetry"))
+    nc = Int(maximum(pts.w_dm))
+    offs = _composite_offsets(pts, nc)
+    outer = _fold_boundary(T, solver.outer_solver.billiard, offs[2] - 1, solver.symmetry, solver.sym_characters)
+    nc == 1 && return outer
+    ng = orbit_size(outer)
+    locals = SymmetryOrbitMap{T}[outer]
+    for b in 2:nc
+        Nb = offs[b+1] - offs[b]
+        idx = collect(1:Nb)
+        push!(locals, SymmetryOrbitMap{T}(idx, copy(idx), ones(Complex{T}, Nb), Nb, Nb, repeat(reshape(idx, 1, Nb), ng, 1), ones(Complex{T}, ng, Nb)))
+    end
+    return _combine_composite_orbits(T, locals)
+end
+
+# Dimension of the Fredholm matrix: one unknown per outer orbit and per barrier node.
+function boundary_matrix_size(solver::BarrierBIMSolver, pts::BoundaryPoints{T}) where {T<:Real}
+    solver.symmetry === nothing && return boundary_matrix_size(pts)
+    return fundamental_size(_barrier_symmetry_orbits(T, solver, pts))
+end
 
 # Single-layer block of one barrier on the folded Kress rule of its 2N-point grid.
 # With ln r² = lt(θ_i-θ_j) + lt(θ_i+θ_j) + ln(L²/16), lt(t) = ln(4 sin²(t/2)), for a straight
@@ -236,14 +262,76 @@ function _barrier_fredholm_full!(A::AbstractMatrix{Complex{T}}, solver::BarrierB
     return A
 end
 
+# Symmetry-reduced Fredholm matrix. Outer targets are the fundamental nodes and outer sources are folded over their
+# orbits (`_cfie_fredholm_reduced!`). Barrier nodes lie on the reflection axis, so they are fixed points: a barrier
+# source enters once, and the kernel of an outer orbit onto a barrier target is the sum over the orbit images with the
+# character phases, which doubles the kernel in the symmetric sector.
+function _barrier_fredholm_reduced!(A::AbstractMatrix{Complex{T}}, solver::BarrierBIMSolver, comp_pts::Vector{BoundaryPoints{T}}, G_outer::BoundaryGeomCache{T}, R_outer::Matrix{T}, Rfs::Vector{Matrix{T}}, Ls::Vector{T}, offs::Vector{Int}, orbits::SymmetryOrbitMap{T}, k::Union{T,Complex{T}}; multithreaded::Bool=true) where {T<:Real}
+    nc = length(comp_pts)
+    mo = fundamental_size(orbits)
+    roffs = Vector{Int}(undef, nc + 1)
+    roffs[1] = 1
+    roffs[2] = mo + 1
+    @inbounds for b in 2:nc
+        roffs[b+1] = roffs[b] + length(comp_pts[b])
+    end
+    fill!(A, zero(Complex{T}))
+    _cfie_fredholm_reduced!(view(A, 1:mo, 1:mo), comp_pts[1], R_outer, G_outer, orbits, k; multithreaded)
+    @inbounds for b in 2:nc
+        rb = roffs[b]:roffs[b+1]-1
+        _barrier_slp_block!(view(A, rb, rb), comp_pts[b], Rfs[b-1], Ls[b-1], k; multithreaded)
+    end
+    cs = solver.outer_solver
+    po = comp_pts[1]
+    fund = orbits.fundamental_indices
+    phase = orbits.phase
+    images = [Int[] for _ in 1:mo]
+    @inbounds for j in eachindex(orbits.orbit_of)
+        push!(images[orbits.orbit_of[j]], j)
+    end
+    @inbounds for b in 2:nc
+        pb = comp_pts[b]
+        Nb = length(pb)
+        @use_threads multithreading=(multithreaded && mo >= 16) for a in 1:mo
+            xi, yi = po.xy[fund[a]]
+            for j in 1:Nb
+                A[a, roffs[b]+j-1] = -_barrier_cross_single_entry(pb, xi, yi, k, j)
+            end
+        end
+    end
+    @inbounds for a in 2:nc
+        pa = comp_pts[a]
+        Na = length(pa)
+        @use_threads multithreading=(multithreaded && Na >= 16) for i in 1:Na
+            gi = roffs[a] + i - 1
+            xi, yi = pa.xy[i]
+            for bcol in 1:mo
+                acc = zero(Complex{T})
+                for j in images[bcol]
+                    acc += phase[j] * _composite_cross_kernel_entry(cs, po, xi, yi, k, j)
+                end
+                A[gi, bcol] = -acc
+            end
+            for b in 2:nc
+                b == a && continue
+                pb = comp_pts[b]
+                for j in 1:length(pb)
+                    A[gi, roffs[b]+j-1] = -_barrier_cross_single_entry(pb, xi, yi, k, j)
+                end
+            end
+        end
+    end
+    return A
+end
+
 """
     _bim_geometry(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}) where {T<:Real}
 
 Wavenumber-independent data of the barrier Fredholm assembly: component offsets and slices, the
 geometry cache and Kress matrix of the outer boundary, the folded Kress matrices `Rfs` of the
-barrier grids and the barrier lengths `Ls`.
+barrier grids and the barrier lengths `Ls`; `orbits` is the symmetry orbit map of the outer boundary, `nothing` without symmetry.
 """
-function _bim_geometry(::BarrierBIMSolver{T}, pts::BoundaryPoints{T}) where {T<:Real}
+function _bim_geometry(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}) where {T<:Real}
     nc = Int(maximum(pts.w_dm))
     offs = _composite_offsets(pts, nc)
     comp_pts = [_composite_component_slice(pts, offs[a]:offs[a+1]-1, a) for a in 1:nc]
@@ -263,7 +351,8 @@ function _bim_geometry(::BarrierBIMSolver{T}, pts::BoundaryPoints{T}) where {T<:
         Rfs[b-1] = R2N[1:N, 1:N] .+ R2N[1:N, 2N:-1:N+1]
         Ls[b-1] = hypot(pb.xy[N][1] - pb.xy[1][1], pb.xy[N][2] - pb.xy[1][2]) / cos(pb.ts[1])
     end
-    return (; offs, comp_pts, G_outer, R_outer, Rfs, Ls)
+    orbits = solver.symmetry === nothing ? nothing : _fold_boundary(T, solver.outer_solver.billiard, length(comp_pts[1]), solver.symmetry, solver.sym_characters)
+    return (; offs, comp_pts, G_outer, R_outer, Rfs, Ls, orbits)
 end
 
 """
@@ -303,10 +392,15 @@ function construct_matrices(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T},
     @timeit_debug "construct_matrices" begin
         kT = _bim_widen_k(T, k)
         N = length(pts)
-        (; offs, comp_pts, G_outer, R_outer, Rfs, Ls) = geom
-        A = Matrix{Complex{T}}(undef, N, N)
+        (; offs, comp_pts, G_outer, R_outer, Rfs, Ls, orbits) = geom
+        M = orbits === nothing ? N : fundamental_size(orbits) + N - length(comp_pts[1])
+        A = Matrix{Complex{T}}(undef, M, M)
         @timeit_debug "fredholm_assembly" begin
-            _barrier_fredholm_full!(A, solver, comp_pts, G_outer, R_outer, Rfs, Ls, offs, kT; multithreaded)
+            if orbits === nothing
+                _barrier_fredholm_full!(A, solver, comp_pts, G_outer, R_outer, Rfs, Ls, offs, kT; multithreaded)
+            else
+                _barrier_fredholm_reduced!(A, solver, comp_pts, G_outer, R_outer, Rfs, Ls, offs, orbits, kT; multithreaded)
+            end
         end
         @debug "Barrier BIM matrix construction" maxlog=1 N nbarriers=length(Ls) A=_matinfo(A)
         return A
@@ -414,6 +508,25 @@ function _rellich(::BarrierBIMSolver, pts::BoundaryPoints{T}, u::AbstractVector{
 end
 
 """
+    _bim_normal_derivative(solver::BarrierBIMSolver, pts::BoundaryPoints{T}, lvec::AbstractVector, billiard::Bi) where {T<:Real,Bi<:AbsBilliard}
+
+Unnormalized `u` on the complete discretization from the left singular vector `lvec` of the reduced barrier matrix.
+
+A reduced outer row represents `g` full rows (`g` the orbit size) while a barrier row, whose nodes are fixed points of the
+reflection, represents one. The reduced left vector therefore equals the full one weighted by `g` on the outer nodes and by one
+on the barrier nodes, and the barrier entries are multiplied by `g` relative to the outer entries before the orbit expansion.
+"""
+function _bim_normal_derivative(solver::BarrierBIMSolver, pts::BoundaryPoints{T}, lvec::AbstractVector, billiard::Bi) where {T<:Real,Bi<:AbsBilliard}
+    solver.symmetry === nothing && return lvec ./ pts.ds
+    orbits = _barrier_symmetry_orbits(T, solver, pts)
+    fund = orbits.fundamental_indices
+    mo = fundamental_size(orbits) - (length(pts) - (_composite_offsets(pts, Int(maximum(pts.w_dm)))[2] - 1))
+    w = ones(T, length(fund))
+    w[mo+1:end] .= orbit_size(orbits)
+    return symmetrize_layer_density(solver, w .* lvec ./ pts.ds[fund], pts, billiard)
+end
+
+"""
     solve_state(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k, billiard::Bi; multithreaded::Bool=true) where {T<:Real,Bi<:AbsBilliard}
 
 Solve the barrier eigenproblem at `k` and recover the density and the Rellich-normalized
@@ -443,6 +556,7 @@ function solve_state(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k, bil
     kT = T(k)
     A = construct_matrices(solver, pts, kT; multithreaded)
     ten, vec, lvec = _barrier_null_vectors(A)
+    vec = symmetrize_layer_density(solver, vec, pts, billiard)
     u = _bim_normal_derivative(solver, pts, lvec, billiard)
     bnd_norm = _rellich(solver, pts, u, kT)
     u ./= sqrt(bnd_norm)

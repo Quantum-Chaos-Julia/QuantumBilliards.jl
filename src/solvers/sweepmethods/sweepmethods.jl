@@ -246,7 +246,7 @@ symmetry: the construction-derived map of a single closed curve
 """
 function _boundary_orbits(solver::AbsBIMSolver, pts::BoundaryPoints{T}, billiard::Bi) where {T<:Real,Bi<:AbsBilliard}
     solver.symmetry === nothing && throw(ArgumentError("_boundary_orbits requires a nontrivial symmetry"))
-    return solver isa CompositeBIMSolver ? _composite_symmetry_orbits(T, solver, pts) : _fold_boundary(T, billiard, length(pts), solver.symmetry, solver.sym_characters)
+    return solver isa BarrierBIMSolver ? _barrier_symmetry_orbits(T, solver, pts) : solver isa CompositeBIMSolver ? _composite_symmetry_orbits(T, solver, pts) : _fold_boundary(T, billiard, length(pts), solver.symmetry, solver.sym_characters)
 end
 
 """

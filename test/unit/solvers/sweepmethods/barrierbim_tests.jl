@@ -149,7 +149,8 @@ bb_besselj0_ref(z) = besselj(0, z)
     geom = _bim_geometry(s, pts)
 
     @test geom isa NamedTuple
-    @test keys(geom) == (:offs, :comp_pts, :G_outer, :R_outer, :Rfs, :Ls)
+    @test keys(geom) == (:offs, :comp_pts, :G_outer, :R_outer, :Rfs, :Ls, :orbits)
+    @test geom.orbits === nothing                                  # no symmetry
     @test geom.offs == [1, 65, 81]
     @test length(geom.comp_pts) == 2
     @test length(geom.comp_pts[1]) == 64
@@ -371,4 +372,279 @@ end
     @testset "Chebyshev entry still errors" begin
         @test_throws ErrorException _construct_matrices_multi_k_cheb(s, pts, ComplexF64[k0 + 0im], ChebyshevConfig())
     end
+end
+
+# Symmetry reduction of BarrierBIMSolver (outer CFIE solver with one reflection, character +1 or -1).
+# Same billiard, scaling factor 6, k = 8.5; the barrier lies on the reflection axis x = 0.
+# Evidence (analytic / identity):
+#   * the constructor accepts exactly one reflection with character +-1;
+#   * barriers are active only in the even sector; the odd sector holds the outer boundary only (field vanishes on the axis);
+#   * orbit map: outer boundary folded by the reflection (orbit size 2), every barrier node a fixed point with phase one;
+#   * the reduced matrix is the fold of the full matrix, A_red[a, c] = sum_{j in orbit c} phase_j A_full[fund_a, j] (rows of the full
+#     system restricted to the fundamental nodes), checked block by block against the unreduced solver on the same points;
+#   * the odd-sector matrix is the reduced CFIE matrix of the outer solver, the even-sector outer-outer and barrier-barrier blocks
+#     are the reduced CFIE matrix and the full barrier block.
+# No eigen-solves.
+using QuantumBilliards: _barrier_active, _barrier_symmetry_orbits, _boundary_orbits, orbit_size, fundamental_size,
+    _cfie_fredholm_reduced!
+
+bb_cfie_sym(b, chars) = CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2), sym_characters = chars)
+bb_se = BarrierBIMSolver(bb_cfie_sym(bb_b, (1,)))
+bb_so = BarrierBIMSolver(bb_cfie_sym(bb_b, (-1,)))
+bb_pe = evaluate_points(bb_se, bb_b, bb_k)
+bb_po = evaluate_points(bb_so, bb_b, bb_k)
+bb_ge = _bim_geometry(bb_se, bb_pe)
+bb_go = _bim_geometry(bb_so, bb_po)
+bb_Ae = construct_matrices(bb_se, bb_pe, bb_k, bb_ge; multithreaded = false)
+bb_Ao = construct_matrices(bb_so, bb_po, bb_k, bb_go; multithreaded = false)
+
+# fold of a full matrix onto the reduced unknowns of an orbit map: rows = fundamental nodes, columns summed over orbit images with phases
+function bb_fold(Afull, orbits)
+    mo = fundamental_size(orbits)
+    out = zeros(ComplexF64, mo, mo)
+    for a in 1:mo, j in eachindex(orbits.orbit_of)
+        out[a, orbits.orbit_of[j]] += orbits.phase[j] * Afull[orbits.fundamental_indices[a], j]
+    end
+    return out
+end
+
+@testset "BarrierBIMSolver constructor with symmetry" begin
+    @testset "single reflection with character +1 and -1" begin
+        @test bb_se isa BarrierBIMSolver{Float64}
+        @test bb_se.symmetry !== nothing
+        @test bb_se.sym_characters == (1,)
+        @test bb_so.symmetry !== nothing
+        @test bb_so.sym_characters == (-1,)
+        @test bb_se.outer_solver.sym_characters == (1,)
+        @test bb_se.barrier_pts_scaling_factor == 6.0
+    end
+
+    @testset "other symmetries and characters throw" begin
+        b = bb_billiard()
+        rect = RectangleBilliard(1.0, 0.6)
+        two = CombinedFieldIntegralEquationSolver(6.0, rect; sym_characters = (1, 1))           # two reflections
+        @test length(two.sym_characters) == 2
+        @test_throws ArgumentError BarrierBIMSolver(two)
+        diag = CombinedFieldIntegralEquationSolver(6.0, rect; symmetry = rect.symmetries[2], sym_characters = (1,))   # XYAxisReflection
+        @test_throws ArgumentError BarrierBIMSolver(diag)
+        rot = CombinedFieldIntegralEquationSolver(6.0, b; symmetry = NFoldRotation(2, 1), sym_characters = (1,))
+        @test_throws ArgumentError BarrierBIMSolver(rot)
+        @test_throws ArgumentError bb_cfie_sym(b, (0,))                                          # characters other than +-1 do not reach the barrier solver
+        @test_throws ArgumentError bb_cfie_sym(b, (2,))
+    end
+end
+
+@testset "_barrier_active" begin
+    @test _barrier_active(bb_s)
+    @test _barrier_active(bb_se)
+    @test !_barrier_active(bb_so)
+end
+
+@testset "evaluate_points with symmetry" begin
+    @testset "even sector keeps the barrier" begin
+        @test length(bb_pe) == 80
+        @test _composite_offsets(bb_pe, 2) == [1, 65, 81]
+        @test bb_pe.xy == bb_pts.xy                                    # same merged discretization as the unreduced solver
+    end
+
+    @testset "odd sector is the outer boundary only" begin
+        @test length(bb_po) == 64
+        @test maximum(bb_po.w_dm) == 1
+        @test bb_po.xy == bb_pts.xy[1:64]
+    end
+end
+
+@testset "_barrier_symmetry_orbits" begin
+    @testset "even sector" begin
+        o = _barrier_symmetry_orbits(Float64, bb_se, bb_pe)
+        @test o.full_size == 80
+        @test fundamental_size(o) == 48                                # 32 outer orbits + 16 barrier nodes
+        @test orbit_size(o) == 2
+        @test all(abs.(o.phase) .≈ 1)
+        @test all(o.phase .== 1)                                       # character +1
+        outer_only = QuantumBilliards._fold_boundary(Float64, bb_b, 64, bb_se.symmetry, bb_se.sym_characters)
+        @test o.orbit_of[1:64] == outer_only.orbit_of                  # outer part is the folded outer boundary
+        @test o.fundamental_indices[1:32] == outer_only.fundamental_indices
+        @test o.phase[1:64] == outer_only.phase
+        bar = 65:80
+        @test o.orbit_of[bar] == 33:48                                 # every barrier node is its own orbit
+        @test o.fundamental_indices[33:48] == collect(bar)
+        @test all(o.phase[bar] .== 1)
+        @test o.fund_to_full[1, 33:48] == collect(bar)                 # repeated for all group elements
+        @test o.fund_to_full[2, 33:48] == collect(bar)
+        @test all(o.fund_to_scale[:, 33:48] .== 1)
+        @test count(==(2), [count(==(c), o.orbit_of) for c in 1:48]) == 32
+        @test all(count(==(c), o.orbit_of) == 1 for c in 33:48)
+    end
+
+    @testset "odd sector" begin
+        o = _barrier_symmetry_orbits(Float64, bb_so, bb_po)
+        @test o.full_size == 64
+        @test fundamental_size(o) == 32
+        @test all(abs.(o.phase) .≈ 1)
+        @test count(==(-1), o.phase) == 32                             # mirror image of every orbit carries the character
+        @test count(==(1), o.phase) == 32
+    end
+
+    @testset "requires a symmetry" begin
+        @test_throws ArgumentError _barrier_symmetry_orbits(Float64, bb_s, bb_pts)
+    end
+
+    @testset "_boundary_orbits agrees" begin
+        oe = _boundary_orbits(bb_se, bb_pe, bb_b)
+        o = _barrier_symmetry_orbits(Float64, bb_se, bb_pe)
+        @test oe.orbit_of == o.orbit_of
+        @test oe.fundamental_indices == o.fundamental_indices
+        @test oe.phase == o.phase
+    end
+end
+
+@testset "boundary_matrix_size with symmetry" begin
+    @test boundary_matrix_size(bb_s, bb_pts) == 80
+    @test boundary_matrix_size(bb_se, bb_pe) == 48                     # 32 outer orbits + 16 barrier nodes
+    @test boundary_matrix_size(bb_so, bb_po) == 32                     # 32 outer orbits
+end
+
+@testset "_bim_geometry with symmetry" begin
+    @test keys(bb_ge) == (:offs, :comp_pts, :G_outer, :R_outer, :Rfs, :Ls, :orbits)
+    @test bb_geom.orbits === nothing
+    @test bb_ge.orbits !== nothing
+    @test fundamental_size(bb_ge.orbits) == 32                         # outer-only orbit map
+    @test bb_ge.orbits.full_size == 64
+    @test bb_ge.offs == [1, 65, 81]
+    @test length(bb_ge.Rfs) == 1
+    @test bb_go.orbits.full_size == 64
+    @test bb_go.offs == [1, 65]
+    @test isempty(bb_go.Rfs)
+    @test isempty(bb_go.Ls)
+end
+
+@testset "reduced construct_matrices" begin
+    outer_pts = bb_ge.comp_pts[1]
+
+    @testset "size and type" begin
+        @test bb_Ae isa Matrix{ComplexF64}
+        @test size(bb_Ae) == (48, 48)
+        @test all(isfinite, bb_Ae)
+        @test bb_Ao isa Matrix{ComplexF64}
+        @test size(bb_Ao) == (32, 32)
+        @test all(isfinite, bb_Ao)
+    end
+
+    @testset "odd sector is the reduced CFIE matrix of the outer solver" begin
+        @test bb_Ao ≈ construct_matrices(bb_so.outer_solver, outer_pts, bb_k) rtol = 1e-12
+    end
+
+    @testset "even sector blocks" begin
+        outer, bar = 1:32, 33:48
+        @test bb_Ae[outer, outer] ≈ construct_matrices(bb_se.outer_solver, outer_pts, bb_k) rtol = 1e-12
+        @test bb_Ae[bar, bar] ≈ bb_A[65:80, 65:80] rtol = 1e-12         # barrier-barrier block is the full one
+        pb = bb_ge.comp_pts[2]
+        fund = _barrier_symmetry_orbits(Float64, bb_se, bb_pe).fundamental_indices
+        for (a, j) in ((1, 1), (7, 3), (20, 16), (32, 9))               # barrier sources enter once
+            xi, yi = outer_pts.xy[fund[a]]
+            @test bb_Ae[a, 32 + j] ≈ -_barrier_cross_single_entry(pb, xi, yi, bb_k, j) rtol = 1e-12
+        end
+    end
+
+    @testset "barrier target rows sum the outer kernel over the orbit images" begin
+        po = bb_ge.comp_pts[1]
+        o = _barrier_symmetry_orbits(Float64, bb_se, bb_pe)
+        for (i, c) in ((1, 1), (5, 20), (16, 32), (9, 3))
+            xi, yi = bb_ge.comp_pts[2].xy[i]
+            imgs = findall(==(c), o.orbit_of[1:64])
+            @test length(imgs) == 2
+            expected = -sum(_composite_cross_kernel_entry(bb_se.outer_solver, po, xi, yi, bb_k, j) for j in imgs)
+            @test bb_Ae[32 + i, c] ≈ expected rtol = 1e-12
+            # the two images are mirror nodes of the same x = 0 target: the kernels coincide, so the row entry is twice the single kernel
+            @test bb_Ae[32 + i, c] ≈ 2 * (-_composite_cross_kernel_entry(bb_se.outer_solver, po, xi, yi, bb_k, imgs[1])) rtol = 1e-10
+        end
+    end
+
+    @testset "reduced matrix is the fold of the full matrix" begin
+        @test bb_pe.xy == bb_pts.xy
+        oe = _barrier_symmetry_orbits(Float64, bb_se, bb_pe)
+        Fe = bb_fold(bb_A, oe)
+        @test norm(bb_Ae - Fe) <= 1e-10 * norm(Fe)
+        oo = _barrier_symmetry_orbits(Float64, bb_so, bb_po)
+        Fo = bb_fold(bb_A[1:64, 1:64], oo)
+        @test norm(bb_Ao - Fo) <= 1e-10 * norm(Fo)
+    end
+
+    @testset "geometry reuse and threading" begin
+        @test construct_matrices(bb_se, bb_pe, bb_k; multithreaded = false) == bb_Ae
+        @test construct_matrices(bb_se, bb_pe, bb_k; multithreaded = true) ≈ bb_Ae rtol = 1e-12
+        @test construct_matrices(bb_so, bb_po, bb_k; multithreaded = false) == bb_Ao
+        @test construct_matrices(bb_so, bb_po, bb_k; multithreaded = true) ≈ bb_Ao rtol = 1e-12
+    end
+
+    @testset "complex wavenumber" begin
+        kc = bb_k + 0.05im
+        Ac = construct_matrices(bb_se, bb_pe, kc, bb_ge; multithreaded = false)
+        @test size(Ac) == (48, 48)
+        @test all(isfinite, Ac)
+        @test construct_matrices(bb_se, bb_pe, complex(bb_k), bb_ge; multithreaded = false) ≈ bb_Ae rtol = 1e-12
+        @test norm(Ac - bb_Ae) > 1e-3
+        Aoc = construct_matrices(bb_so, bb_po, kc, bb_go; multithreaded = false)
+        @test size(Aoc) == (32, 32)
+        @test all(isfinite, Aoc)
+    end
+end
+
+@testset "_barrier_fredholm_reduced!" begin
+    (; offs, comp_pts, G_outer, R_outer, Rfs, Ls, orbits) = bb_ge
+    A = fill(NaN + 0im, 48, 48)
+    @test QuantumBilliards._barrier_fredholm_reduced!(A, bb_se, comp_pts, G_outer, R_outer, Rfs, Ls, offs, orbits, bb_k; multithreaded = false) === A
+    @test A == bb_Ae                                                   # overwrites the whole buffer
+    @test all(isfinite, A)
+end
+
+# Taylor backend with symmetry (_construct_matrices_multi_k_taylor_reduced): the matrices expanded about k0 equal the direct reduced
+# matrices at nearby complex and real wavenumbers (relative 1e-11 at R = 0.1 and p = 20, as for the full-frame test above).
+@testset "Taylor backend for BarrierBIMSolver with symmetry" begin
+    k0 = bb_k
+    p = 20
+    ks = k0 .+ 0.1 .* cis.(2pi .* (0:3) ./ 4)
+
+    @testset "even sector, complex k" begin
+        Ts = _construct_matrices_multi_k_taylor(bb_se, bb_pe, k0, ks, p; multithreaded = false)
+        @test length(Ts) == 4
+        for (q, kq) in enumerate(ks)
+            D = construct_matrices(bb_se, bb_pe, kq; multithreaded = false)
+            @test size(Ts[q]) == (48, 48)
+            @test norm(Ts[q] - D) <= 1e-11 * norm(D)
+            @test norm(Ts[q][33:48, 33:48] - D[33:48, 33:48]) <= 1e-11 * norm(D[33:48, 33:48])
+            @test norm(Ts[q][33:48, 1:32] - D[33:48, 1:32]) <= 1e-11 * norm(D[33:48, 1:32])
+        end
+    end
+
+    @testset "odd sector, complex k" begin
+        Ts = _construct_matrices_multi_k_taylor(bb_so, bb_po, k0, ks, p; multithreaded = false)
+        for (q, kq) in enumerate(ks)
+            D = construct_matrices(bb_so, bb_po, kq; multithreaded = false)
+            @test size(Ts[q]) == (32, 32)
+            @test norm(Ts[q] - D) <= 1e-11 * norm(D)
+        end
+    end
+
+    @testset "real k and threading" begin
+        kr = [k0 - 0.1, k0, k0 + 0.1]
+        Ts = _construct_matrices_multi_k_taylor(bb_se, bb_pe, k0, kr, p; multithreaded = false)
+        for (q, kq) in enumerate(kr)
+            D = construct_matrices(bb_se, bb_pe, kq; multithreaded = false)
+            @test norm(Ts[q] - D) <= 1e-11 * norm(D)
+        end
+        @test Ts[2] ≈ bb_Ae rtol = 1e-12
+        Tt = _construct_matrices_multi_k_taylor(bb_se, bb_pe, k0, ks, p; multithreaded = true)
+        Tserial = _construct_matrices_multi_k_taylor(bb_se, bb_pe, k0, ks, p; multithreaded = false)
+        @test all(norm(Tt[q] - Tserial[q]) <= 1e-13 * norm(Tserial[q]) for q in 1:4)
+    end
+end
+
+@testset "solve on the reduced matrix" begin
+    @test solve(bb_se, bb_pe, bb_k; use_krylov = false) ≈ minimum(svdvals(bb_Ae))
+    @test solve(bb_so, bb_po, bb_k; use_krylov = false) ≈ minimum(svdvals(bb_Ao))
+    t, x = solve_vect(bb_se, bb_pe, bb_k)
+    @test length(x) == 48
+    @test norm(bb_Ae * x) ≈ t rtol = 1e-4
 end

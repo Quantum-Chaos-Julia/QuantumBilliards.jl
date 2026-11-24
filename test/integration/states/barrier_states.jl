@@ -101,3 +101,98 @@ end
     @test length(bf.u) == length(sb.pts.xy)
     @test husimi_function(sb, S.billiard) isa HusimiFunction
 end
+
+# Reflection-reduced states. The outer CFIE solver carries the reflection x -> -x (the barrier lies on x = 0). Window [3.3, 3.5] holds the even level
+# 3.38992 (barrier unknowns kept), window [3.6, 3.8] the odd level 3.70472 (outer boundary only). Scaling 16, Taylor backend (default), full-frame
+# wavefunction (fundamental_only = false). Observed: Rellich area norm 1.0009 (even) and 1.0002 (odd), psi(x, y) = chi psi(-x, y) to 1e-15 relative.
+const _BSS_CACHE = Dict{Int,Any}()
+
+function _bss_setup(character::Int)
+    get!(_BSS_CACHE, character) do
+        a, b, h = 1.0, 0.8, 0.9
+        billiard = RectangleBarrierBilliard(a, b; h=h)
+        sc = 16.0
+        cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2), sym_characters=(character,))
+        kernel = BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc)
+        k1, k2 = character == 1 ? (3.3, 3.5) : (3.6, 3.8)
+        kw = (multithreaded=true, show_progress=false)
+        solver_v = BeynSolver(kernel; states=:vectors)
+        solver_b = BeynSolver(kernel; states=:boundary)
+        data_v = compute_spectrum(solver_v, billiard, k1, k2; kw...)
+        data_b = compute_spectrum(solver_b, billiard, k1, k2; kw...)
+        data_u = compute_boundary_functions(data_v; multithreaded=true)
+        (; a, b, h, billiard, k1, k2, character, solver_v, solver_b, data_v, data_b, data_u)
+    end
+end
+
+# solver: Beyn contour integral (Taylor backend), states = :vectors and :boundary
+# kernel/basis: CFIE outer with reflection character +1 (GlobalCornerGrading(kressq = 2), min_pts = 64) + barrier block, scaling factor 16
+# billiard: RectangleBarrierBilliard(1.0, 0.8; h = 0.9), reflection about x = 0
+# symmetry: reflection, even sector (character +1)
+# reference: even level 3.38992 (mode matching); Rellich identity ∫|ψ|² = 1; psi(x, y) = psi(-x, y); density and u reconstructions proportional
+# functions to test: compute_spectrum (states), compute_boundary_functions, wavefunction (density and u paths), solve_state, _bim_normal_derivative
+@testset "Beyn (barrier CFIE, reflection even) states - Rectangle with barrier - Normalization, symmetry and density/u consistency" begin
+    S = _bss_setup(1)
+    @test length(S.data_v.k) == 1 && length(S.data_b.k) == 1
+    kref = only(barrier_rectangle_spectrum(S.a, S.b, S.h, S.k1, S.k2; sector=:even))
+    @test isapprox(S.data_v.k[1], kref; atol=BARRIER_BEYN_EVEN_ATOL)
+    @test isapprox(S.data_b.k[1], kref; atol=BARRIER_BEYN_EVEN_ATOL)
+
+    sv = only(S.data_v.states); sb = only(S.data_b.states); su = only(S.data_u.states)
+    @test sv.vec !== nothing && sv.u === nothing
+    @test length(sv.vec) == length(sv.pts)                              # full expansion of the reduced density
+    @test sb.u !== nothing && sb.bnd_norm > 0
+    @test su.u !== nothing && length(su.vec) == length(su.pts)
+
+    kw = (ppw=30, fundamental_only=false, use_chebyshev=false)
+    wf_dens = wavefunction(sv, S.billiard, S.solver_v; kw...)
+    wf_post = wavefunction(su, S.billiard; kw...)
+    wf_bnd = wavefunction(sb, S.billiard; kw...)
+    @test isapprox(_bs_area_norm(wf_post), 1; atol=BARRIER_STATE_NORM_ATOL)
+    @test isapprox(_bs_area_norm(wf_bnd), 1; atol=BARRIER_STATE_NORM_ATOL)
+
+    for wf in (wf_post, wf_bnd)                                         # even in x
+        @test norm(wf.psi .- reverse(wf.psi, dims=1)) <= BARRIER_STATE_SYM_TOL * norm(wf.psi)
+    end
+
+    mask = _bs_interior_mask(wf_post, S.a, S.b)
+    d = wf_dens.psi[mask]; p = wf_post.psi[mask]; q = wf_bnd.psi[mask]
+    @test _bs_scaled_residual(d, p) < BARRIER_STATE_PROP_TOL
+    @test _bs_scaled_residual(q, p) < BARRIER_STATE_PROP_TOL
+end
+
+# solver: Beyn contour integral (Taylor backend), states = :vectors and :boundary
+# kernel/basis: CFIE outer with reflection character -1 (outer boundary only), scaling factor 16
+# billiard: RectangleBarrierBilliard(1.0, 0.8; h = 0.9), reflection about x = 0
+# symmetry: reflection, odd sector (character -1)
+# reference: odd level 3.70472 (analytic half rectangle); Rellich identity; psi(x, y) = -psi(-x, y); psi = 0 on the barrier axis; density and u paths proportional
+# functions to test: compute_spectrum (states), compute_boundary_functions, wavefunction (density and u paths), solve_state, _bim_normal_derivative
+@testset "Beyn (barrier CFIE, reflection odd) states - Rectangle with barrier - Normalization, symmetry and density/u consistency" begin
+    S = _bss_setup(-1)
+    @test length(S.data_v.k) == 1 && length(S.data_b.k) == 1
+    kref = only(barrier_rectangle_spectrum(S.a, S.b, S.h, S.k1, S.k2; sector=:odd))
+    @test isapprox(S.data_v.k[1], kref; atol=BARRIER_BEYN_ODD_ATOL)
+    @test isapprox(S.data_b.k[1], kref; atol=BARRIER_BEYN_ODD_ATOL)
+
+    sv = only(S.data_v.states); sb = only(S.data_b.states); su = only(S.data_u.states)
+    @test sv.vec !== nothing
+    @test length(sv.vec) == length(sv.pts)
+    @test maximum(sv.pts.w_dm) == 1                                     # no barrier nodes in the odd sector
+    @test sb.u !== nothing && sb.bnd_norm > 0
+
+    kw = (ppw=30, fundamental_only=false, use_chebyshev=false)
+    wf_dens = wavefunction(sv, S.billiard, S.solver_v; kw...)
+    wf_post = wavefunction(su, S.billiard; kw...)
+    wf_bnd = wavefunction(sb, S.billiard; kw...)
+    @test isapprox(_bs_area_norm(wf_post), 1; atol=BARRIER_STATE_NORM_ATOL)
+    @test isapprox(_bs_area_norm(wf_bnd), 1; atol=BARRIER_STATE_NORM_ATOL)
+
+    for wf in (wf_post, wf_bnd)                                         # odd in x
+        @test norm(wf.psi .+ reverse(wf.psi, dims=1)) <= BARRIER_STATE_SYM_TOL * norm(wf.psi)
+    end
+
+    mask = _bs_interior_mask(wf_post, S.a, S.b)
+    d = wf_dens.psi[mask]; p = wf_post.psi[mask]; q = wf_bnd.psi[mask]
+    @test _bs_scaled_residual(d, p) < BARRIER_STATE_PROP_TOL
+    @test _bs_scaled_residual(q, p) < BARRIER_STATE_PROP_TOL
+end
