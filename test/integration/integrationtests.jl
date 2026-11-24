@@ -63,6 +63,7 @@ end
 
 @group "references" begin
     run_file("integration/references/barrier_references.jl")
+    run_file("integration/references/barrier_weyl_completeness.jl")
 end
 
 @group "docs" begin

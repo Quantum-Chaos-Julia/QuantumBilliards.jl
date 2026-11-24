@@ -3,6 +3,7 @@
 @group "spectra" begin
     run_file("unit/spectra/spectralutils_tests.jl")
     run_file("unit/spectra/unfolding_tests.jl")
+    run_file("unit/spectra/barrier_unfolding_tests.jl")
 end
 
 @group "solvers: infrastructure" begin
@@ -34,6 +35,7 @@ end
 @group "solvers: basis methods" begin
     run_file("unit/solvers/solverconstructors_tests.jl")
     run_file("unit/solvers/computationplan_tests.jl")
+    run_file("unit/solvers/computationplan_barrier_tests.jl")
     run_file("unit/solvers/matrixconstructors_tests.jl")
     run_file("unit/solvers/sweepmethods/sweepmethods_tests.jl")
     run_file("unit/solvers/sweepmethods/decompositionmethod_tests.jl")
