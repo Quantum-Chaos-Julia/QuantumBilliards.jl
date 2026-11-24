@@ -27,7 +27,8 @@ const BOUNDARY_U_TOL_VS = 1e-12       # VS (worst observed 2.3e-16)
 const RELLICH_TOL_BIM = 1e-6          # deviation of the Rellich norm of u from the analytic value or from 1 (worst observed 2.5e-8 graded rectangle)
 const BOUNDARY_U_TOL_EBIM = 1e-3      # EBIM (worst observed 6.1e-5; O(ε²) angle error of the left vectors)
 
-using LinearAlgebra: norm, dot
+using LinearAlgebra: norm, dot, Diagonal, logabsdet
+using StaticArrays: SVector
 
 """
     stored_u_residuals(data, kernel, billiard; gap=1e-4)
@@ -188,4 +189,106 @@ chosen explicitly between levels instead (the disc has no level in `[100, 100.19
 """
 function high_k_window(A::Real; k::Real=HIGH_K, nlevels::Real=HIGH_K_LEVELS)
     return (Float64(k), Float64(k + 2 * pi * nlevels / (A * k)))
+end
+
+const BARRIER_MM_ATOL = 1e-4          # mode-matching even levels, Richardson-extrapolated, default nmodes (change under doubling of nmodes at k < 5: 6e-5, 2e-5, 7e-6 for nmodes = 60, 120, 240)
+const BARRIER_TOOTH_ATOL = 0.1        # thin-tooth levels extrapolated in eps (Beyn CFIE/DLP, eps = 0.2, 0.1, 0.05; worst observed 2.8e-2 on the even level, 2e-3 on the odd one)
+const BARRIER_BEYN_IMAG_TOL = 1e-3   # |Im k| of Beyn BarrierBIMSolver levels, scaling 16 (worst observed 1.3e-4)
+const BARRIER_BEYN_ODD_ATOL = 1e-4   # Beyn BarrierBIMSolver odd levels vs the analytic half rectangle (scaling 16 and 32: worst observed 1e-5 or below at the listed levels)
+const BARRIER_BEYN_EVEN_ATOL = 1e-3  # Beyn BarrierBIMSolver even levels vs mode matching, scaling 16 (worst observed 6e-4 at k = 8.0655 vs 8.0661; 5e-5 at scaling 32, algebraic convergence)
+
+# Barrier billiard references. The billiard is the rectangle `[-a,a] x [-b,b]` with a zero-width Dirichlet barrier on `x = 0`
+# from `y = -b` up to the free tip at `y_t = -b + h`, `0 < h < 2b`.
+
+# Scaled mode functions of the chamber of height `H` with transverse wavenumber `q`, `beta^2 = k^2 - q^2`: `s = sin(beta H)/beta`,
+# `c = cos(beta H)` for `beta^2 > 0`, hyperbolic analogues otherwise, both divided by `exp(kappa H)` for evanescent modes to avoid
+# overflow (a positive column scaling that leaves the sign of the determinant unchanged).
+function _chamber_mode(k::Real, q::Real, H::Real)
+    b2 = k^2 - q^2
+    if b2 > 0
+        β = sqrt(b2)
+        return sin(β * H) / β, cos(β * H)
+    elseif b2 < 0
+        κ = sqrt(-b2)
+        e = exp(-2κ * H)
+        return (1 - e) / (2κ), (1 + e) / 2
+    else
+        return float(H), 1.0
+    end
+end
+
+# Sign of the mode-matching determinant of the even sector at wavenumber `k`.
+# Lower chamber `[0,a] x [-b,y_t]`: Dirichlet on all sides, modes `sin(m pi x/a)`. Upper chamber `[0,a] x [y_t,b]`: Neumann at
+# `x = 0`, modes `cos((n - 1/2) pi x/a)`. Continuity of `psi` and `d psi/dy` on `y = y_t` projected on the sine and cosine bases
+# gives `A_m s_m = sum_n C_mn B_n t_n`, `sum_m A_m c_m C_mn = -B_n d_n`, `C_mn = (1/pi)(1/(m+n-1/2) + 1/(m-n+1/2))`.
+function _barrier_even_det_sign(k::Real, a::Real, b::Real, h::Real, nmodes::Integer)
+    H = 2b - h
+    C = [(1 / pi) * (1 / (m + n - 0.5) + 1 / (m - n + 0.5)) for m in 1:nmodes, n in 1:nmodes]
+    s = zeros(nmodes); c = zeros(nmodes); t = zeros(nmodes); d = zeros(nmodes)
+    for m in 1:nmodes
+        s[m], c[m] = _chamber_mode(k, m * pi / a, h)
+        t[m], d[m] = _chamber_mode(k, (m - 0.5) * pi / a, H)
+    end
+    M = [Diagonal(s) -(C * Diagonal(t)); (C' * Diagonal(c)) Diagonal(d)]
+    return Float64(logabsdet(M)[2])
+end
+
+"""
+    barrier_rectangle_spectrum(a, b, h, k1, k2; sector=:all, nmodes=nothing)
+
+Levels in `[k1, k2]` of the Dirichlet rectangle `[-a,a] x [-b,b]` with a zero-width Dirichlet barrier on `x = 0`, from `y = -b` to
+`y = -b + h`. `sector = :odd` (odd under `x -> -x`) returns the levels of the half rectangle `[0,a] x [-b,b]`; `:even` returns the
+mode-matching levels (zeros of the determinant of the chamber-coupling matrix, `nmodes` modes per chamber, default scaled with
+`k2*a/pi`); `:all` returns the sorted union. The even levels converge as `O(1/nmodes)` because of the tip singularity;
+`extrapolate = true` applies one Richardson step `2 k(2n) - k(n)` on the levels at `nmodes` and `2 nmodes`.
+"""
+function barrier_rectangle_spectrum(a::Real, b::Real, h::Real, k1::Real, k2::Real; sector::Symbol=:all, nmodes::Union{Nothing,Integer}=nothing, extrapolate::Bool=true)
+    0 < h < 2b || throw(ArgumentError("barrier length h must satisfy 0 < h < 2b, got $h"))
+    sector in (:odd, :even, :all) || throw(ArgumentError("sector must be :odd, :even or :all, got $sector"))
+    ks = Float64[]
+    sector in (:odd, :all) && append!(ks, rectangle_spectrum(2a, 2b, k1, k2; parity_x=-1))
+    if sector in (:even, :all)
+        n = nmodes === nothing ? 16 * ceil(Int, k2 * a / pi) + 100 : Int(nmodes)
+        roots(n) = _scan_roots(k -> _barrier_even_det_sign(k, a, b, h, n), k1, k2; step=0.01)
+        k_n = roots(n)
+        if extrapolate
+            k_2n = roots(2n)
+            length(k_n) == length(k_2n) || error("barrier_rectangle_spectrum: level counts differ between nmodes = $n and $(2n)")
+            append!(ks, 2 .* k_2n .- k_n)
+        else
+            append!(ks, k_n)
+        end
+    end
+    return sort!(ks)
+end
+
+"""
+    thin_tooth_spectrum(a, b, h, epsilons, k1, k2; ppw=16.0)
+
+Levels in `[k1, k2]` of the rectangle `[-a,a] x [-b,b]` with a solid Dirichlet tooth `[-eps/2, eps/2] x [-b, -b + h]` removed,
+computed with Beyn on the DLP kernel for every `eps` in `epsilons` and extrapolated to `eps = 0` by polynomial (Neville)
+extrapolation in `eps`. Every `eps` must yield the same number of levels. Returns `(ks, ks_per_eps)`.
+"""
+function thin_tooth_spectrum(a::Real, b::Real, h::Real, epsilons::AbstractVector{<:Real}, k1::Real, k2::Real; ppw::Real=16.0)
+    ks_all = map(epsilons) do ε
+        yt = -b + h
+        verts = [SVector{2,Float64}(-a, -b), SVector{2,Float64}(-ε / 2, -b), SVector{2,Float64}(-ε / 2, yt),
+            SVector{2,Float64}(ε / 2, yt), SVector{2,Float64}(ε / 2, -b), SVector{2,Float64}(a, -b),
+            SVector{2,Float64}(a, b), SVector{2,Float64}(-a, b)]
+        billiard = PolygonBilliard(verts)
+        kernel = DoubleLayerPotentialSolver(Float64(ppw), billiard; grading=GlobalCornerGrading(kressq=4, min_t_spacing=1e-14))
+        data = compute_spectrum(BeynSolver(kernel), billiard, k1, k2; multithreaded=true, show_progress=false)
+        sort(real.(data.k))
+    end
+    all(length.(ks_all) .== length(ks_all[1])) || error("thin_tooth_spectrum: level counts differ between epsilons: $(length.(ks_all))")
+    xs = float.(epsilons)
+    n = length(xs)
+    ks = map(1:length(ks_all[1])) do i
+        p = [kv[i] for kv in ks_all]
+        for j in 2:n, l in 1:(n-j+1)
+            p[l] = (xs[l+j-1] * p[l] - xs[l] * p[l+1]) / (xs[l+j-1] - xs[l])
+        end
+        p[1]
+    end
+    return ks, ks_all
 end

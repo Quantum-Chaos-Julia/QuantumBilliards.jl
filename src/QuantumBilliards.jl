@@ -56,6 +56,7 @@ include("solvers/sweepmethods/boundarygrading.jl")
 include("solvers/sweepmethods/dlp.jl")
 include("solvers/sweepmethods/cfie.jl")
 include("solvers/sweepmethods/compositebim.jl")
+include("solvers/sweepmethods/barrierbim.jl")
 include("solvers/sweepmethods/sweepmethods.jl")
 include("solvers/acceleratedmethods/chebyshevconfig.jl")
 include("solvers/taylor/bim_kernels_recurrence.jl")
@@ -79,7 +80,7 @@ export VerginiSaracenoSolver
 export DecompositionMethodSolver
 export ParticularSolutionsMethodSolver
 export BoundaryGrading, SmoothPeriodicGrading, CornerGrading, GlobalCornerGrading
-export DoubleLayerPotentialSolver, CombinedFieldIntegralEquationSolver, CompositeBIMSolver
+export DoubleLayerPotentialSolver, CombinedFieldIntegralEquationSolver, CompositeBIMSolver, BarrierBIMSolver
 export ExpandedBIMSolver, BeynSolver, CORKSolver
 export ChebyshevConfig
 export evaluate_points, construct_matrices

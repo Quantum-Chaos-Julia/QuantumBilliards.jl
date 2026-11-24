@@ -23,6 +23,7 @@ end
     run_file("integration/accelerated/beyn_isospectral_spectra.jl")
     run_file("integration/accelerated/ebim_spectra.jl")
     run_file("integration/accelerated/cork_spectra.jl")
+    run_file("integration/accelerated/barrier_beyn_spectra.jl")
     run_file("integration/accelerated/profiling_timers.jl")
 end
 
@@ -58,6 +59,10 @@ end
     run_file("integration/states/boundary_functions_wavenumber.jl")
     run_file("integration/states/boundary_functions_spectra.jl")
     run_file("integration/states/boundary_u_cross_solver.jl")
+end
+
+@group "references" begin
+    run_file("integration/references/barrier_references.jl")
 end
 
 @group "docs" begin

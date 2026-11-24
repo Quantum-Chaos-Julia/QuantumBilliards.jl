@@ -254,6 +254,7 @@ end
 # (independent of `use_chebyshev`), so this falls back to returning `cfg`
 # unchanged rather than erroring.
 tune_cheb_config(::CompositeBIMSolver, ::BoundaryPoints, k, cfg::ChebyshevConfig) = cfg
+tune_cheb_config(::BarrierBIMSolver, ::BoundaryPoints, k, cfg::ChebyshevConfig) = cfg
 
 function _construct_matrices_multi_k_cheb(cs::Union{DoubleLayerPotentialSolver,CombinedFieldIntegralEquationSolver}, pts::BoundaryPoints, zj::Vector{ComplexF64}, cfg::ChebyshevConfig; multithreaded::Bool = true)
     return _construct_matrices_multi_k_cheb(cs, pts, zj, cfg, _bim_geometry(cs, pts); multithreaded)
@@ -292,6 +293,7 @@ function _construct_matrices_multi_k_cheb(cs::CombinedFieldIntegralEquationSolve
 end
 
 _construct_matrices_multi_k_cheb(::CompositeBIMSolver, ::BoundaryPoints, ::Vector{ComplexF64}, ::ChebyshevConfig; multithreaded::Bool=true) = error("Chebyshev-accelerated Beyn is not implemented for CompositeBIMSolver")
+_construct_matrices_multi_k_cheb(::BarrierBIMSolver, ::BoundaryPoints, ::Vector{ComplexF64}, ::ChebyshevConfig; multithreaded::Bool=true) = error("Chebyshev-accelerated Beyn is not implemented for BarrierBIMSolver")
 
 """
     validate_beyn_taylor(solver::SweepBIMSolver, pts::BoundaryPoints{Float64}, k0::Float64, R::Float64, p::Int; nsample::Int=5, multithreaded::Bool=true) -> Float64
