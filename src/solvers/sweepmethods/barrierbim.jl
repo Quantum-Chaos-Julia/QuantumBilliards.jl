@@ -365,3 +365,111 @@ function solve_vect(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; mult
     @blas_1 vals, _, rvecs, _ = KrylovKit.svdsolve(A, 1, :SR)
     return vals[1], Vector{Complex{T}}(rvecs[1])
 end
+
+"""
+    _rellich(solver::BarrierBIMSolver, pts::BoundaryPoints{T}, u::AbstractVector, k::T) where {T<:Real}
+
+Rellich norm `∫|ψ|² dA` of the unnormalized state with outer normal derivative `u[1:N₁]` and barrier
+entries `u[N₁+1:end]` equal to the sum `∂ₙψ⁻ − ∂ₙψ⁺` of the outward normal derivatives of the two faces.
+
+The identity `∫|ψ|² = (2k²)⁻¹ ∮ (x·n)|∂ₙψ|² ds` over the boundary of the slit region gives the outer
+integral plus, per barrier node, `2 (x·n) Re(u_Γ m̄) ds` with `m` the average of `∂ₙψ` over the two faces.
+For a straight barrier the barrier layer has no principal-value normal derivative on the barrier, so
+`m = (k/4) Σ_outer −Y₁(kr) (n·(x−y))/r u ds` from the outer part of the single-layer representation alone.
+
+Near a barrier end at distance `ρ` the field is `ψ ≈ a ρ^{1/2} cos(θ/2)`, `|u_Γ| = |a| ρ^{-1/2}`, and the
+small circle around the end adds `(π/2)|a|² (x_t·e)` with `e` the unit vector from the end into the barrier;
+`|a|² = |u_Γ|² ρ` is read from the end node. At an attached end `u_Γ ∼ ρ` and the term vanishes.
+Only straight barriers and real `k` are supported.
+"""
+function _rellich(::BarrierBIMSolver, pts::BoundaryPoints{T}, u::AbstractVector{N}, k::T) where {N<:Number,T<:Real}
+    nc = Int(maximum(pts.w_dm)); offs = _composite_offsets(pts, nc)
+    No = offs[2] - 1
+    acc = zero(T)
+    @inbounds for i in 1:No
+        n = pts.normal[i]; xy = pts.xy[i]
+        acc += (n[1] * xy[1] + n[2] * xy[2]) * pts.ds[i] * abs2(u[i])
+    end
+    @inbounds for i in No+1:length(pts)
+        n = pts.normal[i]; xi = pts.xy[i]
+        m = zero(promote_type(N, Complex{T}))
+        for j in 1:No
+            dx = xi[1] - pts.xy[j][1]; dy = xi[2] - pts.xy[j][2]
+            r = hypot(dx, dy)
+            m -= Bessels.bessely1(k * r) * (n[1] * dx + n[2] * dy) / r * pts.ds[j] * u[j]
+        end
+        m *= k / 4
+        acc += 2 * (n[1] * xi[1] + n[2] * xi[2]) * real(u[i] * conj(m)) * pts.ds[i]
+    end
+    @inbounds for b in 2:nc
+        i1 = offs[b]; iN = offs[b+1] - 1
+        c1 = cos(pts.ts[i1])
+        D = (pts.xy[iN] - pts.xy[i1]) / c1
+        e = D / norm(D)
+        P0 = pts.xy[i1] - D * ((1 - c1) / 2)
+        P1 = P0 + D
+        acc += (T(pi) / 2) * (abs2(u[i1]) * norm(pts.xy[i1] - P0) * dot(P0, e) - abs2(u[iN]) * norm(pts.xy[iN] - P1) * dot(P1, e))
+    end
+    return acc / (2 * k^2)
+end
+
+"""
+    solve_state(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k, billiard::Bi; multithreaded::Bool=true) where {T<:Real,Bi<:AbsBilliard}
+
+Solve the barrier eigenproblem at `k` and recover the density and the Rellich-normalized
+boundary data.
+
+The right singular vector of `A(k)` is the stacked density `[μ; φ]`. The left singular vector `l`
+gives `u = l ./ ds` on every node: `∂ₙψ` on the outer nodes and the sum of the outward normal
+derivatives of the two faces on the barrier nodes, the density of the barrier single layer in the
+representation `ψ = ¼ Σ Y₀(kr) u ds`.
+
+## Arguments
+* `solver::BarrierBIMSolver{T}`: Barrier solver.
+* `pts::BoundaryPoints{T}`: Discretization from [`evaluate_points`](@ref).
+* `k`: Wavenumber.
+* `billiard::Bi`: Billiard of the state.
+
+## Keyword Arguments
+* `multithreaded::Bool = true`: Enable multithreaded assembly.
+
+## Returns
+* `ten::T`: Smallest singular value of `A(k)`.
+* `vec::Vector{Complex{T}}`: Stacked density `[μ; φ]` on all nodes.
+* `u::Vector`: Normalized boundary data on all nodes, `∫|ψ|² = 1` through [`_rellich`](@ref).
+* `bnd_norm::T`: Rellich norm of the unnormalized `u`.
+"""
+function solve_state(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k, billiard::Bi; multithreaded::Bool=true) where {T<:Real,Bi<:AbsBilliard}
+    kT = T(k)
+    A = construct_matrices(solver, pts, kT; multithreaded)
+    ten, vec, lvec = _barrier_null_vectors(A)
+    u = _bim_normal_derivative(solver, pts, lvec, billiard)
+    bnd_norm = _rellich(solver, pts, u, kT)
+    u ./= sqrt(bnd_norm)
+    return ten, vec, u, bnd_norm
+end
+
+# Right and left near-null vectors of `A` by inverse iteration on one LU factorization, and the tension `‖A x‖`.
+# The Krylov SVD of the barrier matrix converges slowly (clustered small singular values), the LU route does not.
+# Falls back to `KrylovKit.svdsolve` for an exactly singular factorization.
+function _barrier_null_vectors(A::Matrix{Complex{T}}; steps::Int=3) where {T<:Real}
+    N = size(A, 1)
+    F = lu(A; check=false)
+    if F.info == 0
+        rng = MersenneTwister(0)
+        x = randn(rng, Complex{T}, N)
+        y = randn(rng, Complex{T}, N)
+        for _ in 1:steps
+            x = F \ x
+            x ./= norm(x)
+            y = adjoint(F) \ y
+            y ./= norm(y)
+        end
+        if all(isfinite, x) && all(isfinite, y)
+            return norm(A * x), x, y
+        end
+    end
+    @blas_1 vals, lvecs, rvecs, _ = KrylovKit.svdsolve(A, 5, :SR)
+    return vals[1], Vector{Complex{T}}(rvecs[1]), Vector{Complex{T}}(lvecs[1])
+end
+

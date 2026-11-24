@@ -79,6 +79,9 @@ function _rellich(pts::BoundaryPoints{T},u::AbstractVector{N},k::T) where {N<:Nu
     return acc/(2*k^2)
 end
 
+_rellich(::AbsBIMSolver,pts::BoundaryPoints{T},u::AbstractVector{N},k::T) where {N<:Number,T<:Real}=_rellich(pts,u,k)
+_rellich(::Nothing,pts::BoundaryPoints{T},u::AbstractVector{N},k::T) where {N<:Number,T<:Real}=_rellich(pts,u,k)
+
 """
     boundary_function(state::BasisEigenstate, billiard::AbsBilliard; ppw::Real = 5.0, multithreaded::Bool = true) → BoundaryFunction
 
@@ -193,6 +196,10 @@ end
 
 # Perimeter of the outer boundary loop of `billiard`.
 function _outer_perimeter(billiard::AbsBilliard, ::Type{T}) where {T<:Real}
+    if barrier_count(billiard) > 0
+        outer = first(BilliardGeometry._reconstruct_curves(only(outer_boundary_components(billiard).curves), billiard.symmetries))
+        return T(sum(crv.length for crv in outer))
+    end
     genus(billiard) == 0 && return T(sum(crv.length for crv in full_boundary(billiard)))
     return T(sum(crv.length for crv in first(full_boundary_components(billiard).curves)))
 end

@@ -254,6 +254,42 @@ The reconstruction combines double- and single-layer Helmholtz potentials using 
     return acc
 end
 
+"""
+    ϕ_barrier(x::T, y::T, k::T, bd::BoundaryPoints{T}, μ::AbstractVector{K}, cheb, mode::Val) where {T<:Real,K<:Number}
+
+Evaluate the field `ψ = −(Kμ + S_Γφ)` of a [`BarrierBIMSolver`](@ref) state at `(x,y)` from the stacked density `[μ; φ]`.
+
+The outer nodes (component `1` of `bd.w_dm`) contribute the combined-field potential of [`ϕ_cfie`](@ref); the barrier nodes contribute the single layer `−Σ h (i/2) H₀⁽¹⁾(kr) φ` with `h = bd.ws`.
+
+## Arguments
+- `x::T`, `y::T`: Cartesian coordinates of the evaluation point.
+- `k::T`: Wave number.
+- `bd::BoundaryPoints{T}`: Merged outer and barrier discretization.
+- `μ::AbstractVector{K}`: Stacked density on all nodes.
+- `cheb`: Tuple of Chebyshev `H₀⁽¹⁾` and `H₁⁽¹⁾` plans, or `nothing` for direct evaluation.
+- `mode::Val`: Evaluation mode, `Val(:cheb)` or `Val(:direct)`.
+
+## Returns
+- Field value at `(x,y)`, accurate at a few barrier node spacings from the barrier.
+"""
+@inline function ϕ_barrier(x::T, y::T, k::T, bd::BoundaryPoints{T}, μ::AbstractVector{K}, cheb, mode::Val) where {T<:Real,K<:Number}
+    acc = zero(promote_type(K, Complex{T})); k2 = k * T(0.5); No = searchsortedlast(bd.w_dm, one(T))
+    @inbounds for j in 1:No
+        p = bd.xy[j]; t = bd.tangent[j]; dx = x - p[1]; dy = y - p[2]; r2 = muladd(dx, dx, dy * dy)
+        r2 == zero(T) && continue
+        r = sqrt(r2); h0, h1 = _h01(r, k, cheb, mode, T)
+        A = k2 * muladd(t[2], dx, -t[1] * dy) / r; B = k2 * hypot(t[1], t[2])
+        acc -= bd.ws[j] * μ[j] * (im * A * h1 - B * h0)
+    end
+    @inbounds for j in No+1:length(μ)
+        p = bd.xy[j]; dx = x - p[1]; dy = y - p[2]; r2 = muladd(dx, dx, dy * dy)
+        r2 == zero(T) && continue
+        h0, _ = _h01(sqrt(r2), k, cheb, mode, T)
+        acc -= bd.ws[j] * μ[j] * (im * T(0.5)) * h0
+    end
+    return acc
+end
+
 # Extract the concrete DLP/CFIE kernel a BIMEigenstate's boundary data was built from,
 # whether `solver` is the kernel itself (SweepBIMSolver) or an accelerated wrapper around it.
 _bim_kernel(solver::SweepBIMSolver) = solver
@@ -279,6 +315,12 @@ function _density_kernel(solver::CFIE, ks, bds, xgrid, ygrid, cfg)
     kc, rmin, rmax = _cheb_interval(ks, bds, xgrid, ygrid)
     hp, _, _ = _tune_cheb_plans(rmin, rmax, kc, cfg; h_orders = (0, 1))
     return collect(zip(hp.h0, hp.h1)), ϕ_cfie
+end
+
+function _density_kernel(solver::BarrierBIMSolver, ks, bds, xgrid, ygrid, cfg)
+    kc, rmin, rmax = _cheb_interval(ks, bds, xgrid, ygrid)
+    hp, _, _ = _tune_cheb_plans(rmin, rmax, kc, cfg; h_orders = (0, 1))
+    return collect(zip(hp.h0, hp.h1)), ϕ_barrier
 end
 
 # Fill value for grid points excluded by a mask (real or complex `V`):
@@ -377,7 +419,7 @@ function _bim_wavefunctions(states::AbstractVector{<:BIMEigenstate{K,T}}, billia
             plans, ϕ = _density_kernel(kernel, ks, bds, xgrid, ygrid, cheb_config)
             Psi = _evaluate_wavefunctions(ks, us, bds, pts, indices, nx, ny, plans, ϕ, Val(:cheb); min_chunk, show_progress, nan_mask)
         else
-            ϕ = kernel isa DLP ? ϕ_dlp : ϕ_cfie
+            ϕ = kernel isa DLP ? ϕ_dlp : kernel isa BarrierBIMSolver ? ϕ_barrier : ϕ_cfie
             Psi = _evaluate_wavefunctions(ks, us, bds, pts, indices, nx, ny, nothing, ϕ, Val(:direct); min_chunk, show_progress, nan_mask)
         end
     else

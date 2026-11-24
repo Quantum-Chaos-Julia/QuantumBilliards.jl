@@ -169,9 +169,14 @@ end
 
 # Rotate `u` so that its largest entry is real and positive, then scale it to unit Rellich value on `pts`; returns the Rellich value of the unscaled `u`.
 function _normalize_u!(pts::BoundaryPoints{T}, u::AbstractVector{<:Number}, k::Real) where {T<:Real}
+    return _normalize_u!(nothing, pts, u, k)
+end
+
+# Same with the Rellich norm of the BIM kernel that produced `u`.
+function _normalize_u!(kernel, pts::BoundaryPoints{T}, u::AbstractVector{<:Number}, k::Real) where {T<:Real}
     p = findmax(abs, u)[2]
     u .*= conj(u[p]) / abs(u[p])
-    bnd_norm = T(_rellich(pts, u, T(k)))
+    bnd_norm = T(_rellich(kernel, pts, u, T(k)))
     u ./= sqrt(bnd_norm)
     return bnd_norm
 end
@@ -179,7 +184,7 @@ end
 # `u`-state of one level from a left null vector `y` of the (possibly symmetry-reduced) kernel matrix: `u = y ./ ds` expanded with the orbit phases, rotated so that its largest entry is real and positive, and Rellich-normalized.
 function _boundary_state(kernel::AbsBIMSolver, billiard::AbsBilliard, pts::BoundaryPoints{T}, k::Number, ten::Real, y::AbstractVector) where {T<:Real}
     u = Vector{Complex{T}}(_bim_normal_derivative(kernel, pts, y, billiard))
-    bnd_norm = _normalize_u!(pts, u, T(real(k)))
+    bnd_norm = _normalize_u!(kernel, pts, u, T(real(k)))
     return BIMEigenstate{Complex{T},T}(T(real(k)), T(imag(k)), nothing, T(ten), pts, u, bnd_norm)
 end
 

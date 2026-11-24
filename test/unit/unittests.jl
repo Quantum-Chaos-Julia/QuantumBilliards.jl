@@ -48,6 +48,7 @@ end
     run_file("unit/solvers/sweepmethods/cfie_tests.jl")
     run_file("unit/solvers/sweepmethods/compositebim_tests.jl")
     run_file("unit/solvers/sweepmethods/barrierbim_tests.jl")
+    run_file("unit/solvers/sweepmethods/barrierbim_states_tests.jl")
     run_file("unit/solvers/chebyshev/dlp_cheb_tests.jl")
     run_file("unit/solvers/chebyshev/cfie_cheb_tests.jl")
     run_file("unit/solvers/taylor/bim_kernels_recurrence_tests.jl")
@@ -65,6 +66,7 @@ end
     run_file("unit/states/wavefunctions_tests.jl")
     run_file("unit/states/boundaryfunctions_tests.jl")
     run_file("unit/states/boundarystates_tests.jl")
+    run_file("unit/states/barrier_states_tests.jl")
     run_file("unit/states/husimifunctions_tests.jl")
 end
 

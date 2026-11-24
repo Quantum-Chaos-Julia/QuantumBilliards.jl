@@ -196,6 +196,9 @@ const BARRIER_TOOTH_ATOL = 0.1        # thin-tooth levels extrapolated in eps (B
 const BARRIER_BEYN_IMAG_TOL = 1e-3   # |Im k| of Beyn BarrierBIMSolver levels, scaling 16 (worst observed 1.3e-4)
 const BARRIER_BEYN_ODD_ATOL = 1e-4   # Beyn BarrierBIMSolver odd levels vs the analytic half rectangle (scaling 16 and 32: worst observed 1e-5 or below at the listed levels)
 const BARRIER_BEYN_EVEN_ATOL = 1e-3  # Beyn BarrierBIMSolver even levels vs mode matching, scaling 16 (worst observed 6e-4 at k = 8.0655 vs 8.0661; 5e-5 at scaling 32, algebraic convergence)
+const BARRIER_STATE_NORM_ATOL = 5e-3  # |∫|ψ|² dA - 1| of a Rellich-normalized barrier state on a ppw = 30 grid (scaling 16; worst observed 9e-4)
+const BARRIER_STATE_PROP_TOL = 5e-2   # relative mismatch of density-path and u-path barrier wavefunctions after least-squares scaling on interior points (worst observed 4.3e-3, density vs u path)
+const BARRIER_STATE_STRIP_FRAC = 0.3  # max |ψ| in the strip 0 < |x| < 0.05 next to the barrier relative to the global max (worst observed 0.13)
 const BARRIER_WEYL_COUNT_ATOL = 2.0  # |counted levels - Weyl N(k)| for the barrier billiard (mode-matching reference, k <= 20; fluctuation of the staircase about the smooth count)
 
 # Barrier billiard references. The billiard is the rectangle `[-a,a] x [-b,b]` with a zero-width Dirichlet barrier on `x = 0`

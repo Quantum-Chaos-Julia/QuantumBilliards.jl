@@ -201,6 +201,13 @@ nullspace solve solely for constructing the state.
 When present, `vec` and `u` are associated with the boundary discretization
 stored in `pts`.
 
+For a [`BarrierBIMSolver`](@ref) state the nodes of `pts` are the outer boundary followed by one block per
+barrier. `vec` is the stacked density `[μ; φ]`. On the outer nodes `u` is `∂ₙψ`; on the barrier nodes it is the
+sum of the outward normal derivatives of the two faces, the density of the barrier single layer, so
+[`wavefunction`](@ref) reconstructs through `ψ = ¼ Σ Y₀(kr) u ds` over all nodes. The Rellich norm `bnd_norm`
+includes the barrier face and end contributions. [`boundary_function`](@ref) and Husimi functions use the
+outer nodes only.
+
 ## Attributes
 * `k::T`: Real part of the wavenumber of the eigenstate.
 * `k_im::T`: Imaginary part / numerical residual of the wavenumber. This is a
