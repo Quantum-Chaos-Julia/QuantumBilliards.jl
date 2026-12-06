@@ -121,8 +121,16 @@ function _write_solver!(io::IO, s::CompositeBIMSolver, ind::Int)
     _write_symmetry!(io, ind, s.symmetry, s.sym_characters)
 end
 
+function _write_solver!(io::IO, s::BarrierBIMSolver, ind::Int)
+    _write_solver!(io, s.outer_solver, ind)
+    _sec!(io, ind, "Barriers")
+    _row!(io, ind + 2, "barrier_pts_scaling_factor", s.barrier_pts_scaling_factor)
+    _row!(io, ind + 2, "barrier_min_pts", s.barrier_min_pts)
+end
+
 ################################################################################
 # BIM ACCELERATED SOLVERS
+
 ################################################################################
 
 function _write_solver!(io::IO, s::BeynSolver, ind::Int)

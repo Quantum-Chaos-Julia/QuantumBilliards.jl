@@ -408,10 +408,14 @@ function construct_matrices(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T},
 end
 
 """
-    solve(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true, use_krylov::Bool=true) where {T<:Real}
+    solve(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true, use_krylov::Bool=false, method::Symbol=use_krylov ? :krylov : :svd) where {T<:Real}
 
-Compute the barrier BIM tension `t(k) = σmin(A(k))`, iteratively with KrylovKit if `use_krylov`,
-otherwise with a dense SVD.
+Compute the barrier BIM tension `t(k) = σmin(A(k))`.
+
+`method = :svd` uses a dense SVD. `method = :lu` factorizes `A(k)` once and returns `‖A x‖` with `x` from inverse
+iteration on `(AᴴA)⁻¹`, an upper bound of `σmin` that is sharp near levels and much cheaper than the SVD.
+`method = :krylov` uses KrylovKit; the first-kind barrier block gives `A(k)` a cluster of small singular values, on
+which the Krylov iteration typically does not converge and returns a value close to the second smallest singular value.
 
 ## Arguments
 * `solver::BarrierBIMSolver{T}`: Barrier solver.
@@ -420,20 +424,52 @@ otherwise with a dense SVD.
 
 ## Keyword Arguments
 * `multithreaded::Bool = true`: Enable multithreaded assembly.
-* `use_krylov::Bool = true`: Use KrylovKit for the smallest singular value.
+* `use_krylov::Bool = false`: Shorthand for `method = :krylov`.
+* `method::Symbol`: `:svd` (default), `:lu` or `:krylov`.
 
 ## Returns
-* `t::Real`: Smallest singular value of `A(k)`.
+* `t::Real`: Smallest singular value of `A(k)`, or its LU estimate.
 """
-function solve(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true, use_krylov::Bool=true) where {T<:Real}
+function solve(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true, use_krylov::Bool=false, method::Symbol=use_krylov ? :krylov : :svd) where {T<:Real}
     A = construct_matrices(solver, pts, k; multithreaded)
-    if use_krylov
-        @blas_1 vals, _, _, _ = KrylovKit.svdsolve(A, 1, :SR)
-        return vals[1]
-    else
+    if method === :svd
         @blas_multi_then_1 MAX_BLAS_THREADS s = svdvals(A)
         return s[end]
+    elseif method === :lu
+        return first(_barrier_null_vectors(A))
+    elseif method === :krylov
+        @blas_1 vals, _, _, _ = KrylovKit.svdsolve(A, 1, :SR)
+        return vals[1]
     end
+    throw(ArgumentError("method must be :svd, :lu or :krylov, got :$method"))
+end
+
+"""
+    k_sweep(solver::BarrierBIMSolver, billiard::AbsBilliard, ks; multithreaded::Bool=true, show_progress::Bool=false, method::Symbol=:lu)
+
+Barrier BIM tension at every wavenumber in `ks` on one discretization sized for `maximum(ks)`, by default with the
+LU estimate of [`solve`](@ref) (`method = :lu`).
+
+## Arguments
+* `solver::BarrierBIMSolver`: Barrier solver.
+* `billiard::AbsBilliard`: Barrier billiard.
+* `ks::AbstractVector`: Wavenumbers.
+
+## Keyword Arguments
+* `multithreaded::Bool = true`: Enable multithreaded assembly.
+* `show_progress::Bool = false`: Display a progress bar.
+* `method::Symbol = :lu`: Tension method passed to [`solve`](@ref).
+
+## Returns
+* `res::AbstractVector`: Tensions at `ks`.
+"""
+function k_sweep(solver::BarrierBIMSolver, billiard::Bi, ks; multithreaded::Bool=true, show_progress::Bool=false, method::Symbol=:lu) where {Bi<:AbsBilliard}
+    pts = evaluate_points(solver, billiard, maximum(ks))
+    res = similar(ks)
+    @maybe_showprogress show_progress for (i, k) in enumerate(ks)
+        res[i] = solve(solver, pts, k; multithreaded, method)
+    end
+    return res
 end
 
 """
@@ -456,8 +492,8 @@ density `μ` and barrier density `φ`.
 """
 function solve_vect(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true) where {T<:Real}
     A = construct_matrices(solver, pts, k; multithreaded)
-    @blas_1 vals, _, rvecs, _ = KrylovKit.svdsolve(A, 1, :SR)
-    return vals[1], Vector{Complex{T}}(rvecs[1])
+    @blas_multi_then_1 MAX_BLAS_THREADS F = svd(A)
+    return F.S[end], Vector{Complex{T}}(F.V[:, end])
 end
 
 """
@@ -563,27 +599,27 @@ function solve_state(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k, bil
     return ten, vec, u, bnd_norm
 end
 
-# Right and left near-null vectors of `A` by inverse iteration on one LU factorization, and the tension `‖A x‖`.
-# The Krylov SVD of the barrier matrix converges slowly (clustered small singular values), the LU route does not.
-# Falls back to `KrylovKit.svdsolve` for an exactly singular factorization.
+# Smallest right and left singular vectors of `A` by inverse iteration on `(AᴴA)⁻¹` and `(AAᴴ)⁻¹` with one LU
+# factorization, and the tension `‖A x‖ ≥ σmin`. Falls back to a dense SVD for an exactly singular factorization.
 function _barrier_null_vectors(A::Matrix{Complex{T}}; steps::Int=3) where {T<:Real}
     N = size(A, 1)
-    F = lu(A; check=false)
+    @blas_multi_then_1 MAX_BLAS_THREADS F = lu(A; check=false)
     if F.info == 0
         rng = MersenneTwister(0)
         x = randn(rng, Complex{T}, N)
         y = randn(rng, Complex{T}, N)
+        Fh = adjoint(F)
         for _ in 1:steps
-            x = F \ x
+            x = F \ (Fh \ x)
             x ./= norm(x)
-            y = adjoint(F) \ y
+            y = Fh \ (F \ y)
             y ./= norm(y)
         end
         if all(isfinite, x) && all(isfinite, y)
             return norm(A * x), x, y
         end
     end
-    @blas_1 vals, lvecs, rvecs, _ = KrylovKit.svdsolve(A, 5, :SR)
-    return vals[1], Vector{Complex{T}}(rvecs[1]), Vector{Complex{T}}(lvecs[1])
+    @blas_multi_then_1 MAX_BLAS_THREADS S = svd(A)
+    return S.S[end], Vector{Complex{T}}(S.V[:, end]), Vector{Complex{T}}(S.U[:, end])
 end
 

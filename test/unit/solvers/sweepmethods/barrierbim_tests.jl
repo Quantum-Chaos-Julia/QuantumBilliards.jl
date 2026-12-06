@@ -1,7 +1,8 @@
 # Unit tests for
 #   src/solvers/sweepmethods/barrierbim.jl   (BarrierBIMSolver constructor, _barrier_node_count, _barrier_component_points,
 #                                             evaluate_points, boundary_matrix_size, _barrier_slp_block!, _barrier_cross_single_entry,
-#                                             _barrier_fredholm_full!, _bim_geometry, construct_matrices, solve, solve_vect)
+#                                             _barrier_fredholm_full!, _bim_geometry, construct_matrices, solve (method keyword), solve_vect,
+#                                             k_sweep, _barrier_null_vectors (separated σmin, singular SVD fallback))
 #   src/solvers/acceleratedmethods/beyn.jl     (tune_cheb_config and _construct_matrices_multi_k_cheb fallbacks for BarrierBIMSolver)
 # Geometry part: no matrix assembly, no eigen solve. Matrix part: one 80 x 80 Fredholm matrix (scaling factor 6, k = 8.5) and dense SVDs. Billiard: RectangleBarrierBilliard(1.0, 0.8; h = 0.9), one barrier on x = 0
 # from y = -0.8 to y = 0.1 (length 0.9). The checks are
@@ -18,7 +19,8 @@
 #   * the Taylor backend (src/solvers/taylor/bim_kernels_recurrence.jl): _taylor_cache layout, _construct_matrices_multi_k_taylor equals the direct matrices block by block (complex and real k, diagonals, threaded, (R, nq) form).
 # Helper definitions use the prefix `bb_`.
 
-using LinearAlgebra: dot, norm, issymmetric, svdvals, diag
+using LinearAlgebra: dot, norm, issymmetric, svdvals, diag, qr, lu, Diagonal
+using Random: MersenneTwister
 using BilliardGeometry: RectangleBarrierBilliard, barrier_curves
 using SpecialFunctions: hankelh1
 using QuantumBilliards: _barrier_node_count, _barrier_component_points, _composite_offsets, _bim_geometry, _barrier_slp_block!,
@@ -302,6 +304,109 @@ end
         @test length(x) == boundary_matrix_size(s, pts_lv)
         @test norm(x) ≈ 1 rtol = 1e-8
         @test norm(A * x) ≈ t rtol = 1e-4
+    end
+end
+
+# solve(...; method) on the shared 80 x 80 fixture. Evidence: :lu returns ‖A x‖ for a unit x, so it is an upper bound of σmin (dense SVD);
+# near a level the inverse iteration converges and the two agree; :krylov is the use_krylov = true path.
+@testset "solve method keyword" begin
+    b, s = bb_b, bb_s
+    t_svd = solve(s, bb_pts, bb_k; method = :svd)
+    t_lu = solve(s, bb_pts, bb_k; method = :lu)
+
+    @testset ":svd is the default and the dense smallest singular value" begin
+        @test t_svd == solve(s, bb_pts, bb_k)
+        @test t_svd == solve(s, bb_pts, bb_k; use_krylov = false)
+        @test t_svd ≈ minimum(svdvals(bb_A)) rtol = 1e-12
+    end
+
+    @testset ":lu is an upper bound of σmin" begin
+        @test t_lu isa Float64
+        @test t_lu >= t_svd * (1 - 1e-12)
+        @test t_lu ≈ first(QuantumBilliards._barrier_null_vectors(bb_A)) rtol = 1e-10
+    end
+
+    @testset ":lu agrees with :svd at a level" begin
+        k_lv = 6.5733
+        pts_lv = evaluate_points(s, b, k_lv)
+        tl_svd = solve(s, pts_lv, k_lv; method = :svd)
+        tl_lu = solve(s, pts_lv, k_lv; method = :lu)
+        @test tl_lu >= tl_svd * (1 - 1e-12)
+        @test tl_lu ≈ tl_svd rtol = 1e-6
+    end
+
+    @testset ":krylov equals the use_krylov path" begin
+        pts_off = evaluate_points(s, b, 4.0)
+        @test solve(s, pts_off, 4.0; method = :krylov) ≈ solve(s, pts_off, 4.0; use_krylov = true) rtol = 1e-10
+        @test solve(s, pts_off, 4.0; method = :krylov) ≈ solve(s, pts_off, 4.0; method = :svd) rtol = 1e-4
+    end
+
+    @testset "explicit method overrides use_krylov" begin
+        @test solve(s, bb_pts, bb_k; use_krylov = true, method = :svd) == t_svd
+    end
+
+    @testset "invalid method" begin
+        @test_throws ArgumentError solve(s, bb_pts, bb_k; method = :qr)
+        @test_throws ArgumentError solve(s, bb_pts, bb_k; method = :foo)
+    end
+end
+
+# k_sweep(::BarrierBIMSolver): one discretization at maximum(ks) (= bb_k, so the points equal bb_pts), then solve per k.
+@testset "k_sweep(::BarrierBIMSolver)" begin
+    ks = [bb_k - 0.1, bb_k - 0.05, bb_k]
+    res = k_sweep(bb_s, bb_b, ks)
+    @test length(res) == length(ks)
+    @test eltype(res) == Float64
+    @test all(isfinite, res)
+    ref_lu = [solve(bb_s, bb_pts, k; method = :lu) for k in ks]
+    @test res ≈ ref_lu rtol = 1e-12
+    @test res[end] ≈ solve(bb_s, bb_pts, bb_k; method = :lu) rtol = 1e-12
+
+    res_svd = k_sweep(bb_s, bb_b, ks; method = :svd, multithreaded = false)
+    ref_svd = [solve(bb_s, bb_pts, k; method = :svd) for k in ks]
+    @test res_svd ≈ ref_svd rtol = 1e-12
+    @test all(res .>= res_svd .* (1 - 1e-12))                     # LU tension bounds σmin from above
+
+    @test k_sweep(bb_s, bb_b, reverse(ks)) ≈ reverse(res) rtol = 1e-12   # discretization depends on maximum(ks) only
+    @test_throws ArgumentError k_sweep(bb_s, bb_b, ks; method = :foo)
+end
+
+# _barrier_null_vectors on hand-built matrices. Evidence (analytic): for A = Q diag(σ) W' with a well separated σmin = 0.1 (others in [1, 3])
+# the inverse iteration on (AᴴA)⁻¹ converges with ratio (σmin/σ₂)² = 1e-2 per step, so x → W[:, end], y → Q[:, end] and ‖A x‖ → σmin.
+# A zero column makes the LU factorization exactly singular (info != 0), which takes the dense SVD fallback: tension 0, right vector e_j.
+@testset "_barrier_null_vectors: separated σmin and singular fallback" begin
+    nv = QuantumBilliards._barrier_null_vectors
+    rng = MersenneTwister(7)
+    N = 20
+    Q = Matrix(qr(randn(rng, ComplexF64, N, N)).Q)
+    W = Matrix(qr(randn(rng, ComplexF64, N, N)).Q)
+    σ = collect(range(3.0, 1.0; length = N)); σ[end] = 0.1
+    A = Q * Diagonal(complex.(σ)) * W'
+
+    @testset "well separated smallest singular value" begin
+        ten, x, y = nv(A)
+        @test norm(x) ≈ 1 rtol = 1e-12
+        @test norm(y) ≈ 1 rtol = 1e-12
+        @test ten ≈ norm(A * x) rtol = 1e-12
+        @test ten >= 0.1 * (1 - 1e-12)
+        @test ten ≈ 0.1 rtol = 1e-6
+        @test abs(dot(W[:, end], x)) ≈ 1 atol = 1e-6
+        @test abs(dot(Q[:, end], y)) ≈ 1 atol = 1e-6
+    end
+
+    @testset "exactly singular LU takes the SVD fallback" begin
+        As = copy(A)
+        j = 5
+        As[:, j] .= 0
+        @test lu(As; check = false).info != 0
+        ten, x, y = nv(As)
+        @test ten < 1e-12
+        @test all(isfinite, x) && all(isfinite, y)
+        @test norm(x) ≈ 1 rtol = 1e-12
+        @test norm(y) ≈ 1 rtol = 1e-12
+        @test abs(x[j]) ≈ 1 atol = 1e-10                              # null direction of a zero column is e_j
+        @test norm(As * x) < 1e-12
+        @test norm(adjoint(As) * y) < 1e-12
     end
 end
 
