@@ -298,9 +298,25 @@ function _cfie_evaluate_points_graded(solver::CombinedFieldIntegralEquationSolve
     return BoundaryPoints(xy, tangent_1st, tangent_2nd, σ, tphys, ws, ws_der, s, ds, 1, true, z, z, z, z)
 end
 
-# top-level _evaluate_points function for CFIE, see comments above
-function _cfie_evaluate_points(solver::CombinedFieldIntegralEquationSolver, grading::GlobalCornerGrading, comp::Vector, k::T; multiple::Int=1, N_override::Union{Nothing,Int}=nothing) where {T<:Real}
-    corners = BilliardGeometry._component_corner_locations(T, comp)
+# Union of the true corners and the additional grading points (global parameters in [0,2π)), sorted, with points
+# closer than sqrt(eps) merged, also across the periodic seam.
+function _merge_grading_points(::Type{T}, corners::Vector{T}, extra::AbstractVector) where {T<:Real}
+    isempty(extra) && return corners
+    twopi = 2*T(pi)
+    tol = sqrt(eps(T))
+    σs = sort!(T[mod(T(σ), twopi) for σ in Iterators.flatten((corners, extra))])
+    merged = T[]
+    for σ in σs
+        (isempty(merged) || σ - merged[end] > tol) && push!(merged, σ)
+    end
+    length(merged) > 1 && twopi - merged[end] + merged[1] <= tol && pop!(merged)
+    return merged
+end
+
+# top-level _evaluate_points function for CFIE, see comments above. `extra_grading_points` are global parameters
+# σ ∈ [0,2π) graded in addition to the true corners, e.g. smooth joins where a barrier is attached.
+function _cfie_evaluate_points(solver::CombinedFieldIntegralEquationSolver, grading::GlobalCornerGrading, comp::Vector, k::T; multiple::Int=1, N_override::Union{Nothing,Int}=nothing, extra_grading_points::AbstractVector=T[]) where {T<:Real}
+    corners = _merge_grading_points(T, BilliardGeometry._component_corner_locations(T, comp), extra_grading_points)
     isempty(corners) && return _cfie_evaluate_points(solver, SmoothPeriodicGrading(), comp, k; multiple, N_override)
     return _cfie_evaluate_points_graded(solver, grading, comp, k, corners; multiple, N_override)
 end

@@ -2,8 +2,9 @@
 # tension of the reduced matrices at known levels and a little off them.
 # Billiard RectangleBarrierBilliard(1.0, 0.8; h = 0.9), barrier on the reflection axis x = 0, outer CFIE min_pts = 64 with GlobalCornerGrading(kressq = 2),
 # scaling factor 12. Levels: even sector from mode matching (barrier_rectangle_spectrum, :even), odd sector analytic (:odd).
-# Calibration (observed): at k = 5 the point counts full/even/odd are 86/88/72 and the matrix sizes 86/52/36; tension at the levels about 1e-4 (even)
-# and 1e-5 (odd), at k + 0.05 about 2e-2 (even) and 0.1 (odd).
+# Calibration (observed, outer loop graded at the barrier attachment): at k = 5 the point counts full/even/odd are 86/88/72 and the matrix sizes
+# 86/52/36; tension at the levels 2e-7 to 1.1e-5 (even) and 3e-7 to 5.8e-6 (odd), tension at k + 0.05 at least 1.8e3 (even) and 2.6e4 (odd)
+# times larger. Cross-sector tension for k < 5.5: even matrix at odd levels 2.0e-2, odd matrix at even levels 0.35.
 
 using LinearAlgebra: svdvals
 using BilliardGeometry: RectangleBarrierBilliard

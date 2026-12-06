@@ -753,3 +753,72 @@ end
     @test length(x) == 48
     @test norm(bb_Ae * x) ≈ t rtol = 1e-4
 end
+
+# Barrier junction grading of the outer boundary. The full-frame outer loop of RectangleBarrierBilliard(1.0, 0.8; h = 0.9) is
+# 8 line segments; curve 1 starts at the attachment point (0, -0.8), whose reflection image is itself, so the junction parameters
+# reduce to sigma = 0.
+using QuantumBilliards: _barrier_junction_parameters, _barrier_outer_points, _cfie_evaluate_points
+using StaticArrays: SVector
+import BilliardGeometry
+bb_outer_loop(b) = first(BilliardGeometry._reconstruct_curves(BilliardGeometry.outer_boundary_components(b).curves[1], b.symmetries))
+bb_min_dist(pts, p) = minimum(norm(q - p) for q in pts.xy)
+
+@testset "_barrier_junction_parameters" begin
+    b = bb_billiard()
+    outer = bb_outer_loop(b)
+    σs = _barrier_junction_parameters(Float64, b, outer)
+    @test σs isa Vector{Float64}
+    @test !isempty(σs)
+    @test unique(σs) == [0.0]
+    @test norm(BilliardGeometry.curve(outer[1], 0.0) - [0.0, -0.8]) < 1e-12           # sigma = 0 is the attachment point
+    @test _barrier_junction_parameters(Float32, b, outer) isa Vector{Float32}
+    @test isempty(_barrier_junction_parameters(Float64, RectangleBilliard(1.0, 0.8), full_boundary(RectangleBilliard(1.0, 0.8))))
+    # the attachment (0, -0.8) is not a curve start of the unit circle boundary
+    @test_throws ArgumentError _barrier_junction_parameters(Float64, b, full_boundary(CircleBilliard(1.0)))
+end
+
+@testset "evaluate_points(::BarrierBIMSolver): outer grading at the barrier attachment" begin
+    b = bb_billiard()
+    k = 7.0
+    attach = SVector(0.0, -0.8)
+    cs = CombinedFieldIntegralEquationSolver(8.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2))
+    s = BarrierBIMSolver(cs)
+    outer = bb_outer_loop(b)
+    pts = evaluate_points(s, b, k)
+    offs = _composite_offsets(pts, 2)
+    out = 1:offs[2]-1
+    plain = _cfie_evaluate_points(cs, cs.grading, outer, k)
+
+    @testset "outer node count unchanged, nodes clustered at the attachment" begin
+        @test length(out) == length(plain.xy)
+        @test _barrier_outer_points(cs, cs.grading, b, outer, k).xy == pts.xy[out]
+        d_new = minimum(norm(pts.xy[i] - attach) for i in out)
+        @test 10 * d_new < bb_min_dist(plain, attach)
+        @test sum(pts.ds[out]) ≈ 7.2 atol = 1e-2
+    end
+
+    @testset "other gradings ignore the junctions" begin
+        smooth = CombinedFieldIntegralEquationSolver(8.0, b; min_pts = 64)
+        @test _barrier_outer_points(smooth, smooth.grading, b, outer, k).xy == _cfie_evaluate_points(smooth, smooth.grading, outer, k).xy
+    end
+
+    @testset "reduced point sets fold consistently" begin
+        for chars in ((1,), (-1,))
+            sr = BarrierBIMSolver(CombinedFieldIntegralEquationSolver(8.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2), sym_characters = chars))
+            pr = evaluate_points(sr, b, k)
+            nr = boundary_matrix_size(sr, pr)
+            @test 0 < nr < length(pr.xy)
+            orbits = _barrier_symmetry_orbits(Float64, sr, pr)
+            @test fundamental_size(orbits) == nr
+            ng = orbit_size(orbits)
+            reflect(x) = SVector(-x[1], x[2])
+            @test all(1:fundamental_size(orbits)) do a
+                x = pr.xy[orbits.fundamental_indices[a]]
+                images = [pr.xy[orbits.fund_to_full[g, a]] for g in 1:ng]
+                all(f -> any(q -> norm(q - f(x)) < 1e-10, images), (identity, reflect))
+            end
+            ro = _composite_offsets(pr, Int(maximum(pr.w_dm)))
+            @test minimum(norm(pr.xy[i] - attach) for i in 1:ro[2]-1) < bb_min_dist(plain, attach) / 10
+        end
+    end
+end

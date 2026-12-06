@@ -25,7 +25,61 @@
 using LinearAlgebra: norm, diag
 using SpecialFunctions: besselj0, besselj1, besselh
 using StaticArrays: SVector
-using QuantumBilliards: _construct_matrices_multi_k_taylor, _is_nontrivial_dlp_grading, _cfie_evaluate_points
+using QuantumBilliards: _construct_matrices_multi_k_taylor, _is_nontrivial_dlp_grading, _cfie_evaluate_points, _merge_grading_points
+
+@testset "_merge_grading_points" begin
+    corners = [0.5, 2.0, 4.0]
+    tol = sqrt(eps(Float64))
+
+    @testset "empty extra returns the corners unchanged" begin
+        @test _merge_grading_points(Float64, corners, Float64[]) === corners
+        @test _merge_grading_points(Float64, corners, Any[]) === corners
+    end
+
+    @testset "sorted union" begin
+        @test _merge_grading_points(Float64, corners, [3.0, 1.0]) == [0.5, 1.0, 2.0, 3.0, 4.0]
+        @test _merge_grading_points(Float64, Float64[], [3.0, 1.0]) == [1.0, 3.0]
+        @test _merge_grading_points(Float64, corners, [1]) isa Vector{Float64}
+        @test _merge_grading_points(Float32, Float32[0.5, 2.0], [1.0]) isa Vector{Float32}
+    end
+
+    @testset "points closer than sqrt(eps) are merged" begin
+        @test _merge_grading_points(Float64, corners, [2.0 + tol / 2]) == corners
+        @test _merge_grading_points(Float64, corners, [2.0, 2.0, 1.0, 1.0]) == [0.5, 1.0, 2.0, 4.0]
+        @test length(_merge_grading_points(Float64, corners, [2.0 + 10tol])) == 4
+    end
+
+    @testset "merge across the periodic seam" begin
+        @test _merge_grading_points(Float64, [0.0, 2.0], [2π - tol / 2]) == [0.0, 2.0]
+        @test _merge_grading_points(Float64, [2.0, 2π - tol / 4], [tol / 4]) == [tol / 4, 2.0]
+        @test _merge_grading_points(Float64, [0.0], [2π]) == [0.0]
+    end
+
+    @testset "inputs are reduced mod 2pi" begin
+        @test _merge_grading_points(Float64, corners, [-1.0]) ≈ [0.5, 2.0, 4.0, 2π - 1.0]
+        @test _merge_grading_points(Float64, corners, [2π + 1.0]) ≈ [0.5, 1.0, 2.0, 4.0]
+        @test _merge_grading_points(Float64, corners, [-2π + 2.0]) ≈ corners
+    end
+end
+
+@testset "_cfie_evaluate_points: extra_grading_points" begin
+    rect = RectangleBilliard(1.0, 0.6)
+    rcomp = full_boundary(rect)
+    solver = CombinedFieldIntegralEquationSolver(5.0, rect; min_pts=32, grading=GlobalCornerGrading())
+    base = _cfie_evaluate_points(solver, solver.grading, rcomp, 3.0)
+    @test _cfie_evaluate_points(solver, solver.grading, rcomp, 3.0; extra_grading_points=Float64[]).xy == base.xy
+    σx = 1.0
+    graded = _cfie_evaluate_points(solver, solver.grading, rcomp, 3.0; extra_grading_points=[σx])
+    @test length(graded) == length(base)
+    @test sum(graded.ws) ≈ 2π
+    sx = σx * 6.4 / (2π)                                              # arc length of sigma = 1 on the perimeter 6.4
+    @test minimum(abs.(graded.s .- sx)) < minimum(abs.(base.s .- sx)) / 2
+    # a circle has no corners: an extra point switches the smooth discretization to a graded one
+    circle = CircleBilliard(1.0)
+    cs = CombinedFieldIntegralEquationSolver(5.0, circle; min_pts=32, grading=GlobalCornerGrading())
+    @test !_is_nontrivial_dlp_grading(_cfie_evaluate_points(cs, cs.grading, full_boundary(circle), 3.0))
+    @test _is_nontrivial_dlp_grading(_cfie_evaluate_points(cs, cs.grading, full_boundary(circle), 3.0; extra_grading_points=[0.0]))
+end
 
 # Explicit Kress matrix of the periodic kernel log(4 sin^2((t - tau) / 2)) for the N = 2n midpoint nodes.
 function cf_kress_matrix(N::Int)

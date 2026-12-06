@@ -118,6 +118,32 @@ function _barrier_component_points(solver::BarrierBIMSolver{T}, crv::AbsCurve, k
     return BoundaryPoints(xy, tangent_1st, tangent_2nd, θ, u, fill(h, N), ones(T, N), s, ds, 1, false, xL, xR, tL, tR)
 end
 
+# Global parameters σ ∈ [0,2π) of the barrier attachment points, and of their images under the symmetries of
+# `billiard`, on the full-frame outer loop `outer`. Every attachment is a join of two curves of the loop, so σ is
+# the start parameter of the curve beginning at the attachment point.
+function _barrier_junction_parameters(::Type{T}, billiard::AbsBilliard, outer::Vector) where {T<:Real}
+    attachments = barrier_attachments(billiard)
+    σs = T[]
+    isempty(attachments) && return σs
+    _, cum, Ltot = component_lengths(outer)
+    for a in attachments
+        p = SVector{2,T}(a.point)
+        for q in Iterators.flatten(((p,), (SVector{2,T}(BilliardGeometry.apply_symmetry(g, p)) for g in billiard.symmetries)))
+            j = findfirst(c -> BilliardGeometry.is_overlaping(curve(c, zero(T)), q), outer)
+            j === nothing && throw(ArgumentError("barrier attachment point $q is not a curve join of the outer boundary"))
+            push!(σs, 2*T(pi)*T(cum[j])/T(Ltot))
+        end
+    end
+    return σs
+end
+
+# Outer boundary discretization: with global corner grading the barrier junctions are graded like corners, so the
+# outer node spacing near an attachment matches the spacing of the first barrier nodes.
+_barrier_outer_points(outer_solver::CombinedFieldIntegralEquationSolver, grading, ::AbsBilliard, outer::Vector, k::T) where {T<:Real} = _cfie_evaluate_points(outer_solver, grading, outer, k)
+function _barrier_outer_points(outer_solver::CombinedFieldIntegralEquationSolver, grading::GlobalCornerGrading, billiard::AbsBilliard, outer::Vector, k::T) where {T<:Real}
+    return _cfie_evaluate_points(outer_solver, grading, outer, k; extra_grading_points=_barrier_junction_parameters(T, billiard, outer))
+end
+
 """
     evaluate_points(solver::BarrierBIMSolver, billiard::Bi, k) where {Bi<:AbsBilliard}
 
@@ -126,7 +152,8 @@ Construct the discretization of the outer boundary and of the barriers of
 
 The outer boundary (a single closed loop in the full frame, reconstructed from
 the fundamental frame if the billiard has symmetries) is sampled by the outer
-CFIE solver; every barrier follows as one nonperiodic component with the
+CFIE solver, which with `GlobalCornerGrading` also grades at the barrier
+attachment points; every barrier follows as one nonperiodic component with the
 midpoint grid of [`BarrierBIMSolver`](@ref). Points of component `a` are
 contiguous, the outer boundary being component `1`.
 
@@ -151,7 +178,7 @@ function evaluate_points(solver::BarrierBIMSolver, billiard::Bi, k) where {Bi<:A
     outer_solver = solver.outer_solver
     nb = _barrier_active(solver) ? length(barriers) : 0
     comp_pts = Vector{BoundaryPoints{T}}(undef, 1 + nb)
-    comp_pts[1] = _cfie_evaluate_points(outer_solver, outer_solver.grading, outer, kT)
+    comp_pts[1] = _barrier_outer_points(outer_solver, outer_solver.grading, billiard, outer, kT)
     @inbounds for a in 1:nb
         comp_pts[a+1] = _barrier_component_points(solver, barriers[a], kT)
     end
