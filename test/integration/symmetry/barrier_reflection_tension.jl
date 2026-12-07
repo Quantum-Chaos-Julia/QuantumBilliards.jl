@@ -14,7 +14,7 @@ const _BRT_CACHE = Dict{Symbol,Any}()
 function _brt_solvers()
     get!(_BRT_CACHE, :solvers) do
         a, b, h = 1.0, 0.8, 0.9
-        billiard = RectangleBarrierBilliard(a, b; h=h)
+        billiard = RectangleBarrierBilliard(h / (2b); a, b)
         sc = 12.0
         mk(chars) = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2), sym_characters=chars)
         cs_full = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2))

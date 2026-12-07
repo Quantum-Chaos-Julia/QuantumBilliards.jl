@@ -12,12 +12,25 @@
 #   * solve_state: one 80 x 80 matrix at k = 5 (off a level), structural checks only (sizes, unit Rellich value, ‖A x‖ = ten).
 # No eigen-solve beyond that single 80 x 80 factorization. Helper definitions use the prefix `bs_`.
 
-using LinearAlgebra: norm, dot, qr, Diagonal, svdvals
+using LinearAlgebra: norm, dot, qr, Diagonal, svdvals, I
 using Random: MersenneTwister
 using BilliardGeometry: RectangleBarrierBilliard
-using QuantumBilliards: _barrier_null_vectors, _rellich, solve_state, _barrier_node_count, fundamental_size, orbit_size
+using QuantumBilliards: _barrier_null_vectors, _rellich, solve_state, _barrier_node_count, fundamental_size, orbit_size, _barrier_scaling_matrices
 
-bs_billiard() = RectangleBarrierBilliard(1.0, 0.8; h = 0.9)
+# Dense Chebyshev preconditioner P = blockdiag(I, Q_1, ...) of size n (barrier blocks trailing) for the discretization `pts`.
+function bs_P(pts, n)
+    P = Matrix{Float64}(I, n, n)
+    Qs = _barrier_scaling_matrices(Float64, pts)
+    o = n - sum(size.(Qs, 1); init = 0)
+    for Q in Qs
+        m = size(Q, 1)
+        P[o+1:o+m, o+1:o+m] = Q
+        o += m
+    end
+    return P
+end
+
+bs_billiard() = RectangleBarrierBilliard(0.5625; a = 1.0, b = 0.8)
 bs_solver(b) = BarrierBIMSolver(CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2)))
 
 @testset "_barrier_null_vectors" begin
@@ -99,11 +112,12 @@ end
     @test ten isa Float64 && ten >= 0
     @test length(vec) == N && length(u) == N
     @test eltype(vec) == ComplexF64
-    @test norm(vec) ≈ 1
+    P = bs_P(pts, N)
+    @test norm(P \ vec) ≈ 1                                       # vec = P x̃ with unit x̃
     @test bnd_norm isa Float64 && bnd_norm > 0
     @test _rellich(s, pts, u, k) ≈ 1 atol = 1e-12                 # u is Rellich-normalized
     A = construct_matrices(s, pts, k; multithreaded = false)
-    @test norm(A * vec) ≈ ten rtol = 1e-8                         # tension is the residual of the right vector
+    @test norm(A * (P \ vec)) ≈ ten rtol = 1e-8                   # tension is the residual of Ã on the right vector x̃ = P⁻¹ vec
 end
 
 # Symmetry-reduced states: outer CFIE solver with one reflection (character +1: barrier nodes carry unknowns, -1: outer boundary only).
@@ -128,11 +142,13 @@ bs_sym_solver(b, ch) = BarrierBIMSolver(CombinedFieldIntegralEquationSolver(6.0,
         lvec = randn(rng, ComplexF64, fundamental_size(o))
         u = _bim_normal_derivative(s, pts, lvec, b)
         @test length(u) == length(pts.xy)
-        w = ones(length(lvec)); w[33:end] .= orbit_size(o)
-        expected = [o.phase[q] * w[o.orbit_of[q]] * lvec[o.orbit_of[q]] / pts.ds[o.fundamental_indices[o.orbit_of[q]]] for q in 1:length(pts.xy)]
-        @test u ≈ expected rtol = 1e-13
+        lp = bs_P(pts, length(lvec)) * lvec                          # left vector of A: P ỹ
+        @test lp[1:32] == lvec[1:32]                                 # outer entries are not scaled
+        w = ones(length(lp)); w[33:end] .= orbit_size(o)
+        expected = [o.phase[q] * w[o.orbit_of[q]] * lp[o.orbit_of[q]] / pts.ds[o.fundamental_indices[o.orbit_of[q]]] for q in 1:length(pts.xy)]
+        @test u ≈ expected rtol = 1e-12
         bar = 65:80
-        @test u[bar] ≈ 2 .* lvec[33:48] ./ pts.ds[bar] rtol = 1e-13
+        @test u[bar] ≈ 2 .* lp[33:48] ./ pts.ds[bar] rtol = 1e-12
         outer_i = 1:64
         @test u[outer_i] ≈ [lvec[o.orbit_of[q]] / pts.ds[o.fundamental_indices[o.orbit_of[q]]] for q in outer_i] rtol = 1e-13
     end
@@ -153,7 +169,8 @@ bs_sym_solver(b, ch) = BarrierBIMSolver(CombinedFieldIntegralEquationSolver(6.0,
         s = bs_solver(b)
         pts = evaluate_points(s, b, 5.0)
         lvec = randn(rng, ComplexF64, length(pts.xy))
-        @test _bim_normal_derivative(s, pts, lvec, b) == lvec ./ pts.ds
+        @test _bim_normal_derivative(s, pts, lvec, b) ≈ (bs_P(pts, length(lvec)) * lvec) ./ pts.ds rtol = 1e-12
+        @test _bim_normal_derivative(s, pts, lvec, b)[1:64] == lvec[1:64] ./ pts.ds[1:64]   # outer entries unscaled
     end
 end
 
@@ -174,9 +191,10 @@ end
         @test all(vec[q] ≈ o.phase[q] * vec[o.fundamental_indices[o.orbit_of[q]]] for q in eachindex(vec))
         # the fundamental part is the unit null vector of the reduced matrix
         A = construct_matrices(s, pts, k; multithreaded = false)
-        xf = vec[o.fundamental_indices]
-        @test norm(xf) ≈ 1 rtol = 1e-10
-        @test norm(A * xf) ≈ ten rtol = 1e-6
+        xf = vec[o.fundamental_indices]                              # physical density P x̃
+        xt = bs_P(pts, nfund) \ xf
+        @test norm(xt) ≈ 1 rtol = 1e-10
+        @test norm(A * xt) ≈ ten rtol = 1e-6
         # inverse iteration (3 steps) gives a near-null vector: ‖A x‖ >= σmin, and small near a level (observed 1.6e-4 even, 5.3e-5 odd; σmin 6.8e-5, 5.0e-5)
         @test ten >= minimum(svdvals(A)) * (1 - 1e-8)
         @test ten < 1e-3

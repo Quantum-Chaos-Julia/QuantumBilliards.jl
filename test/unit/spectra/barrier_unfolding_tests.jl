@@ -13,7 +13,7 @@
 using BilliardGeometry: RectangleBarrierBilliard
 using QuantumBilliards: k_at_state, state_at_k, spectral_density, k_range_for_states, corner_correction, weyl_law, _weyl_area_length, _weyl_angles
 
-const bb_b = RectangleBarrierBilliard(1.0, 0.8; h=0.9)
+const bb_b = RectangleBarrierBilliard(0.5625; a = 1.0, b = 0.8)
 
 @testset "barrier Weyl inputs - _weyl_area_length and _weyl_angles" begin
     A, L = _weyl_area_length(bb_b, false)

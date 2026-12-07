@@ -6,7 +6,7 @@ using BilliardGeometry: RectangleBarrierBilliard
 using QuantumBilliards: expected_states, plan_computation
 
 @testset "plan_computation - BeynSolver with BarrierBIMSolver on a barrier billiard" begin
-    b = RectangleBarrierBilliard(1.0, 0.8; h=0.9)
+    b = RectangleBarrierBilliard(0.5625; a = 1.0, b = 0.8)
     cfie = CombinedFieldIntegralEquationSolver(6.0, b; grading=GlobalCornerGrading(kressq=2), min_pts=64)
     solver = BeynSolver(BarrierBIMSolver(cfie; barrier_pts_scaling_factor=6.0, barrier_min_pts=64))
     k1, k2 = 3.0, 8.8

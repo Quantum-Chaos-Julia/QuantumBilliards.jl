@@ -15,7 +15,7 @@ using SpecialFunctions: hankelh1, bessely0
 using BilliardGeometry: RectangleBarrierBilliard
 using QuantumBilliards: ϕ_barrier, ϕ_cfie, _rellich, _normalize_u!, _outer_perimeter, solve_state
 
-bw_billiard() = RectangleBarrierBilliard(1.0, 0.8; h = 0.9)
+bw_billiard() = RectangleBarrierBilliard(0.5625; a = 1.0, b = 0.8)
 bw_solver(b) = BarrierBIMSolver(CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2)))
 
 @testset "ϕ_barrier" begin

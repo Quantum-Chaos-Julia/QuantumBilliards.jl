@@ -14,7 +14,7 @@ const _BS_CACHE = Dict{Symbol,Any}()
 function _bs_setup()
     get!(_BS_CACHE, :setup) do
         a, b, h = 1.0, 0.8, 0.9
-        billiard = RectangleBarrierBilliard(a, b; h=h)
+        billiard = RectangleBarrierBilliard(h / (2b); a, b)
         sc = 16.0
         cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2))
         kernel = BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc)
@@ -110,7 +110,7 @@ const _BSS_CACHE = Dict{Int,Any}()
 function _bss_setup(character::Int)
     get!(_BSS_CACHE, character) do
         a, b, h = 1.0, 0.8, 0.9
-        billiard = RectangleBarrierBilliard(a, b; h=h)
+        billiard = RectangleBarrierBilliard(h / (2b); a, b)
         sc = 16.0
         cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2), sym_characters=(character,))
         kernel = BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc)

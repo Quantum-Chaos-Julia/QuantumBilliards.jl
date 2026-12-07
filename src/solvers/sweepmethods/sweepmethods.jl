@@ -319,6 +319,12 @@ function _bim_normal_derivative(solver::AbsBIMSolver, pts::BoundaryPoints{T}, lv
     return symmetrize_layer_density(solver, lvec ./ pts.ds[fund], pts, billiard)
 end
 
+# Solvers whose Fredholm matrices are the congruence `P A P` with a wavenumber-independent `P` (BarrierBIMSolver)
+# apply it to every assembled matrix or Taylor coefficient, using the solver geometry `cache`, and map null vectors
+# back by `x = P x̃`; for every other solver both are the identity.
+_precondition_fredholm!(::AbsBIMSolver, A::AbstractMatrix, cache) = A
+_unprecondition_density(::AbsBIMSolver, x::AbstractVecOrMat, pts::BoundaryPoints) = x
+
 """
     solve_state(solver::Union{DLP,CFIE}, pts::BoundaryPoints{T}, k, billiard::Bi; multithreaded::Bool = true) where {T<:Real,Bi<:AbsBilliard} → (ten::Real, vec::Vector{Complex{T}}, u::Vector, bnd_norm::T)
 

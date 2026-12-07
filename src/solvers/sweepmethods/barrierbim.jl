@@ -351,12 +351,64 @@ function _barrier_fredholm_reduced!(A::AbstractMatrix{Complex{T}}, solver::Barri
     return A
 end
 
+# Chebyshev scaling of one barrier block with N midpoint nodes. On a straight arc the single layer with kernel
+# (i/2)H₀⁽¹⁾(kr), whose logarithmic part is -ln(r)/π, maps the Chebyshev mode cos(nθ) on the cosine grid to
+# ≈ cos(nθ)/n for n ≳ kL/2, independently of L. With C the orthonormal DCT-II of the nodes,
+#
+#     Q = Cᵀ diag(w) C,   w_n = sqrt(max(n, 1)),
+#
+# is real, symmetric and positive definite, and Q S_ΓΓ Q ≈ I on those modes.
+function _barrier_scaling_matrix(::Type{T}, N::Int) where {T<:Real}
+    C = Matrix{T}(undef, N, N)
+    @inbounds for j in 1:N, n in 0:N-1
+        C[n+1, j] = (n == 0 ? sqrt(inv(T(N))) : sqrt(T(2) / N)) * cos(n * (j - T(1) / 2) * T(pi) / N)
+    end
+    Q = transpose(C) * (sqrt.(T.(max.(0:N-1, 1))) .* C)
+    return (Q .+ transpose(Q)) ./ 2
+end
+
+# Scaling matrices of all barrier blocks of the merged discretization `pts`, in component order.
+function _barrier_scaling_matrices(::Type{T}, pts::BoundaryPoints{T}) where {T<:Real}
+    nc = Int(maximum(pts.w_dm))
+    offs = _composite_offsets(pts, nc)
+    return Matrix{T}[_barrier_scaling_matrix(T, offs[b+1] - offs[b]) for b in 2:nc]
+end
+
+# In-place congruence A ← P A P, P = blockdiag(I, Q_Γ₁, …). The barrier unknowns are the trailing rows and columns
+# in component order for both the full and the symmetry-reduced layout.
+function _barrier_precondition!(A::AbstractMatrix, Qs::Vector{Matrix{T}}) where {T<:Real}
+    o = size(A, 1) - sum(Q -> size(Q, 1), Qs; init=0)
+    for Q in Qs
+        rb = o+1:o+size(Q, 1)
+        A[:, rb] = view(A, :, rb) * Q
+        A[rb, :] = Q * view(A, rb, :)
+        o += size(Q, 1)
+    end
+    return A
+end
+
+# Physical vectors x = P x̃ from right or left null vectors x̃ (columns of a vector or matrix) of P A P.
+function _barrier_unprecondition(x::AbstractVecOrMat, Qs::Vector{Matrix{T}}) where {T<:Real}
+    y = copy(x)
+    o = size(x, 1) - sum(Q -> size(Q, 1), Qs; init=0)
+    for Q in Qs
+        rb = o+1:o+size(Q, 1)
+        view(y, rb, :) .= Q * view(x, rb, :)
+        o += size(Q, 1)
+    end
+    return y
+end
+
+_precondition_fredholm!(::BarrierBIMSolver, A::AbstractMatrix, cache) = _barrier_precondition!(A, cache.Qs)
+_unprecondition_density(::BarrierBIMSolver, x::AbstractVecOrMat, pts::BoundaryPoints{T}) where {T<:Real} = _barrier_unprecondition(x, _barrier_scaling_matrices(T, pts))
+
 """
     _bim_geometry(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}) where {T<:Real}
 
 Wavenumber-independent data of the barrier Fredholm assembly: component offsets and slices, the
 geometry cache and Kress matrix of the outer boundary, the folded Kress matrices `Rfs` of the
-barrier grids and the barrier lengths `Ls`; `orbits` is the symmetry orbit map of the outer boundary, `nothing` without symmetry.
+barrier grids, the barrier lengths `Ls` and the Chebyshev scaling matrices `Qs` of the barrier blocks;
+`orbits` is the symmetry orbit map of the outer boundary, `nothing` without symmetry.
 """
 function _bim_geometry(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}) where {T<:Real}
     nc = Int(maximum(pts.w_dm))
@@ -378,14 +430,15 @@ function _bim_geometry(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}) wher
         Rfs[b-1] = R2N[1:N, 1:N] .+ R2N[1:N, 2N:-1:N+1]
         Ls[b-1] = hypot(pb.xy[N][1] - pb.xy[1][1], pb.xy[N][2] - pb.xy[1][2]) / cos(pb.ts[1])
     end
+    Qs = _barrier_scaling_matrices(T, pts)
     orbits = solver.symmetry === nothing ? nothing : _fold_boundary(T, solver.outer_solver.billiard, length(comp_pts[1]), solver.symmetry, solver.sym_characters)
-    return (; offs, comp_pts, G_outer, R_outer, Rfs, Ls, orbits)
+    return (; offs, comp_pts, G_outer, R_outer, Rfs, Ls, Qs, orbits)
 end
 
 """
     construct_matrices(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true) where {T<:Real}
 
-Assemble the Fredholm matrix of the outer boundary and the barriers at wavenumber `k`.
+Assemble the preconditioned Fredholm matrix of the outer boundary and the barriers at wavenumber `k`.
 
 With the field `ψ = (D + ikS)μ + S_Γσ`, the conditions `ψ = 0` on `∂Ω` and on the barriers give
 
@@ -393,7 +446,14 @@ With the field `ψ = (D + ikS)μ + S_Γσ`, the conditions `ψ = 0` on `∂Ω` a
 
 where `φ = σ|x'(θ)|` is the unknown on the barrier nodes. The outer block uses the CFIE Kress scheme,
 `S_ΓΓ` the folded Kress rule of the barrier grid, which assumes straight barriers; the remaining
-blocks are smooth and use ordinary quadrature. Eigenvalues are the wavenumbers at which `A(k)` is singular.
+blocks are smooth and use ordinary quadrature.
+
+The returned matrix is `Ã(k) = P A(k) P`, `P = blockdiag(I, Q_Γ₁, …)`, with the Chebyshev scaling
+`Q_Γ = Cᵀ diag(w) C`, `C` the orthonormal DCT-II of the barrier nodes and `w_n = sqrt(max(n, 1))`.
+On a straight barrier `S_ΓΓ` maps the Chebyshev mode `n ≳ kL/2` to about `1/n` times itself, so `A(k)`
+has a cluster of small singular values of order `1/N_Γ`; the barrier block of `Ã(k)` is `≈ -I` on these
+modes. `P` is real, symmetric, invertible and independent of `k`, so `Ã(k)` is singular exactly where
+`A(k)` is, and null vectors map back by `x = P x̃`.
 
 ## Arguments
 * `solver::BarrierBIMSolver{T}`: Barrier solver.
@@ -404,7 +464,7 @@ blocks are smooth and use ordinary quadrature. Eigenvalues are the wavenumbers a
 * `multithreaded::Bool = true`: Enable multithreaded assembly.
 
 ## Returns
-* `A::Matrix{Complex{T}}`: Fredholm matrix of size `boundary_matrix_size(solver, pts)`.
+* `A::Matrix{Complex{T}}`: Preconditioned Fredholm matrix `Ã(k)` of size `boundary_matrix_size(solver, pts)`.
 """
 function construct_matrices(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true) where {T<:Real}
     return construct_matrices(solver, pts, k, _bim_geometry(solver, pts); multithreaded)
@@ -413,7 +473,7 @@ end
 """
     construct_matrices(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k, geom; multithreaded::Bool=true) where {T<:Real}
 
-Assemble the barrier Fredholm matrix with the precomputed geometry `geom = _bim_geometry(solver, pts)`.
+Assemble the preconditioned barrier Fredholm matrix with the precomputed geometry `geom = _bim_geometry(solver, pts)`.
 """
 function construct_matrices(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k, geom::NamedTuple; multithreaded::Bool=true) where {T<:Real}
     @timeit_debug "construct_matrices" begin
@@ -429,6 +489,7 @@ function construct_matrices(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T},
                 _barrier_fredholm_reduced!(A, solver, comp_pts, G_outer, R_outer, Rfs, Ls, offs, orbits, kT; multithreaded)
             end
         end
+        @timeit_debug "barrier_precondition" _barrier_precondition!(A, geom.Qs)
         @debug "Barrier BIM matrix construction" maxlog=1 N nbarriers=length(Ls) A=_matinfo(A)
         return A
     end
@@ -437,12 +498,12 @@ end
 """
     solve(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true, use_krylov::Bool=false, method::Symbol=use_krylov ? :krylov : :svd) where {T<:Real}
 
-Compute the barrier BIM tension `t(k) = σmin(A(k))`.
+Compute the barrier BIM tension `t(k) = σmin(Ã(k))` of the preconditioned matrix of
+[`construct_matrices`](@ref).
 
-`method = :svd` uses a dense SVD. `method = :lu` factorizes `A(k)` once and returns `‖A x‖` with `x` from inverse
-iteration on `(AᴴA)⁻¹`, an upper bound of `σmin` that is sharp near levels and much cheaper than the SVD.
-`method = :krylov` uses KrylovKit; the first-kind barrier block gives `A(k)` a cluster of small singular values, on
-which the Krylov iteration typically does not converge and returns a value close to the second smallest singular value.
+`method = :svd` uses a dense SVD. `method = :lu` factorizes `Ã(k)` once and returns `‖Ã x‖` with `x` from inverse
+iteration on `(ÃᴴÃ)⁻¹`, an upper bound of `σmin` that is sharp near levels and much cheaper than the SVD.
+`method = :krylov` uses KrylovKit.
 
 ## Arguments
 * `solver::BarrierBIMSolver{T}`: Barrier solver.
@@ -455,7 +516,7 @@ which the Krylov iteration typically does not converge and returns a value close
 * `method::Symbol`: `:svd` (default), `:lu` or `:krylov`.
 
 ## Returns
-* `t::Real`: Smallest singular value of `A(k)`, or its LU estimate.
+* `t::Real`: Smallest singular value of `Ã(k)`, or its LU estimate.
 """
 function solve(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true, use_krylov::Bool=false, method::Symbol=use_krylov ? :krylov : :svd) where {T<:Real}
     A = construct_matrices(solver, pts, k; multithreaded)
@@ -502,8 +563,8 @@ end
 """
     solve_vect(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true) where {T<:Real}
 
-Compute the barrier BIM tension and the right singular vector `x` of `A(k)`, the stacked outer
-density `μ` and barrier density `φ`.
+Compute the barrier BIM tension `σmin(Ã(k))` and the physical density `x = P x̃`, the stacked outer
+density `μ` and barrier density `φ`, from the right singular vector `x̃` of the preconditioned matrix `Ã(k)`.
 
 ## Arguments
 * `solver::BarrierBIMSolver{T}`: Barrier solver.
@@ -514,13 +575,14 @@ density `μ` and barrier density `φ`.
 * `multithreaded::Bool = true`: Enable multithreaded assembly.
 
 ## Returns
-* `t::Real`: Smallest singular value of `A(k)`.
-* `x::Vector{Complex{T}}`: Corresponding right singular vector.
+* `t::Real`: Smallest singular value of `Ã(k)`.
+* `x::Vector{Complex{T}}`: Physical density `P x̃`.
 """
 function solve_vect(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k; multithreaded::Bool=true) where {T<:Real}
-    A = construct_matrices(solver, pts, k; multithreaded)
+    geom = _bim_geometry(solver, pts)
+    A = construct_matrices(solver, pts, k, geom; multithreaded)
     @blas_multi_then_1 MAX_BLAS_THREADS F = svd(A)
-    return F.S[end], Vector{Complex{T}}(F.V[:, end])
+    return F.S[end], _barrier_unprecondition(Vector{Complex{T}}(F.V[:, end]), geom.Qs)
 end
 
 """
@@ -573,13 +635,15 @@ end
 """
     _bim_normal_derivative(solver::BarrierBIMSolver, pts::BoundaryPoints{T}, lvec::AbstractVector, billiard::Bi) where {T<:Real,Bi<:AbsBilliard}
 
-Unnormalized `u` on the complete discretization from the left singular vector `lvec` of the reduced barrier matrix.
+Unnormalized `u` on the complete discretization from the left singular vector `lvec` of the preconditioned (full or
+reduced) barrier matrix `Ã = P A P`; the left null vector of `A` is `P lvec`.
 
 A reduced outer row represents `g` full rows (`g` the orbit size) while a barrier row, whose nodes are fixed points of the
 reflection, represents one. The reduced left vector therefore equals the full one weighted by `g` on the outer nodes and by one
 on the barrier nodes, and the barrier entries are multiplied by `g` relative to the outer entries before the orbit expansion.
 """
 function _bim_normal_derivative(solver::BarrierBIMSolver, pts::BoundaryPoints{T}, lvec::AbstractVector, billiard::Bi) where {T<:Real,Bi<:AbsBilliard}
+    lvec = _unprecondition_density(solver, lvec, pts)
     solver.symmetry === nothing && return lvec ./ pts.ds
     orbits = _barrier_symmetry_orbits(T, solver, pts)
     fund = orbits.fundamental_indices
@@ -595,8 +659,8 @@ end
 Solve the barrier eigenproblem at `k` and recover the density and the Rellich-normalized
 boundary data.
 
-The right singular vector of `A(k)` is the stacked density `[μ; φ]`. The left singular vector `l`
-gives `u = l ./ ds` on every node: `∂ₙψ` on the outer nodes and the sum of the outward normal
+With `x̃`, `ỹ` the right and left null vectors of the preconditioned matrix `Ã(k) = P A(k) P`, `P x̃` is the
+stacked density `[μ; φ]` and `l = P ỹ` the left null vector of `A(k)`, which gives `u = l ./ ds` on every node: `∂ₙψ` on the outer nodes and the sum of the outward normal
 derivatives of the two faces on the barrier nodes, the density of the barrier single layer in the
 representation `ψ = ¼ Σ Y₀(kr) u ds`.
 
@@ -610,16 +674,17 @@ representation `ψ = ¼ Σ Y₀(kr) u ds`.
 * `multithreaded::Bool = true`: Enable multithreaded assembly.
 
 ## Returns
-* `ten::T`: Smallest singular value of `A(k)`.
+* `ten::T`: Inverse-iteration estimate of the smallest singular value of `Ã(k)`.
 * `vec::Vector{Complex{T}}`: Stacked density `[μ; φ]` on all nodes.
 * `u::Vector`: Normalized boundary data on all nodes, `∫|ψ|² = 1` through [`_rellich`](@ref).
 * `bnd_norm::T`: Rellich norm of the unnormalized `u`.
 """
 function solve_state(solver::BarrierBIMSolver{T}, pts::BoundaryPoints{T}, k, billiard::Bi; multithreaded::Bool=true) where {T<:Real,Bi<:AbsBilliard}
     kT = T(k)
-    A = construct_matrices(solver, pts, kT; multithreaded)
+    geom = _bim_geometry(solver, pts)
+    A = construct_matrices(solver, pts, kT, geom; multithreaded)
     ten, vec, lvec = _barrier_null_vectors(A)
-    vec = symmetrize_layer_density(solver, vec, pts, billiard)
+    vec = symmetrize_layer_density(solver, _barrier_unprecondition(vec, geom.Qs), pts, billiard)
     u = _bim_normal_derivative(solver, pts, lvec, billiard)
     bnd_norm = _rellich(solver, pts, u, kT)
     u ./= sqrt(bnd_norm)

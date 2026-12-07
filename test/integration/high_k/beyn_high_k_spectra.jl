@@ -393,7 +393,7 @@ using BilliardGeometry: RectangleBarrierBilliard
 # functions to test: compute_spectrum, _construct_matrices_multi_k_taylor(::BarrierBIMSolver)
 @testset "Beyn high k (barrier CFIE, GlobalCornerGrading, Taylor) - Rectangle with barrier - k near 100" begin
     a, b, h = 1.0, 0.8, 0.9
-    billiard = RectangleBarrierBilliard(a, b; h=h)
+    billiard = RectangleBarrierBilliard(h / (2b); a, b)
     sc = 8.0
     cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2))
     kernel = BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc)

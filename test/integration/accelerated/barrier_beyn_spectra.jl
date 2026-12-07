@@ -13,7 +13,7 @@ using BilliardGeometry: RectangleBarrierBilliard
 # functions to test: compute_spectrum, construct_matrices(::BarrierBIMSolver), solve(::BeynSolver)
 @testset "Beyn (barrier CFIE) - Rectangle with barrier - Spectrum vs analytic odd and mode-matching even levels" begin
     a, b, h = 1.0, 0.8, 0.9
-    billiard = RectangleBarrierBilliard(a, b; h=h)
+    billiard = RectangleBarrierBilliard(h / (2b); a, b)
     sc = 16.0
     cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2))
     solver = BeynSolver(BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc); use_taylor=false)
@@ -46,7 +46,7 @@ end
 # functions to test: compute_spectrum, _construct_matrices_multi_k_taylor(::BarrierBIMSolver), solve(::BeynSolver)
 @testset "Beyn (barrier CFIE, Taylor) - Rectangle with barrier - Spectrum vs analytic odd and mode-matching even levels" begin
     a, b, h = 1.0, 0.8, 0.9
-    billiard = RectangleBarrierBilliard(a, b; h=h)
+    billiard = RectangleBarrierBilliard(h / (2b); a, b)
     sc = 16.0
     cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2))
     solver = BeynSolver(BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc))
@@ -78,7 +78,7 @@ const _BBS_CACHE = Dict{Int,Any}()
 function _bbs_sector(character::Int)
     get!(_BBS_CACHE, character) do
         a, b, h = 1.0, 0.8, 0.9
-        billiard = RectangleBarrierBilliard(a, b; h=h)
+        billiard = RectangleBarrierBilliard(h / (2b); a, b)
         sc = 16.0
         cs = CombinedFieldIntegralEquationSolver(sc, billiard; min_pts=64, grading=GlobalCornerGrading(kressq=2), sym_characters=(character,))
         solver = BeynSolver(BarrierBIMSolver(cs; barrier_pts_scaling_factor=sc))

@@ -604,6 +604,9 @@ function EBIMTaylorCache(solver::SweepBIMSolver, pts::BoundaryPoints{Float64}, k
                 end
             end
         end
+        for l = 1:p + 1
+            _precondition_fredholm!(solver, view(coeffs, :, :, l), cache)
+        end
         return EBIMTaylorCache(k0, p, coeffs)
     end
     orbits = solver isa CompositeBIMSolver ? _composite_symmetry_orbits(Float64, solver, pts) : _fold_boundary(Float64, solver.billiard, length(pts.xy), solver.symmetry, solver.sym_characters)
@@ -641,6 +644,9 @@ function EBIMTaylorCache(solver::SweepBIMSolver, pts::BoundaryPoints{Float64}, k
             end
         end
         coeffs[bcol, bcol, 1] += 1.0
+    end
+    for l = 1:p + 1
+        _precondition_fredholm!(solver, view(coeffs, :, :, l), cache)
     end
     return EBIMTaylorCache(k0, p, coeffs)
 end

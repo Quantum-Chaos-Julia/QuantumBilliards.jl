@@ -2,7 +2,8 @@
 #   src/solvers/sweepmethods/barrierbim.jl   (BarrierBIMSolver constructor, _barrier_node_count, _barrier_component_points,
 #                                             evaluate_points, boundary_matrix_size, _barrier_slp_block!, _barrier_cross_single_entry,
 #                                             _barrier_fredholm_full!, _bim_geometry, construct_matrices, solve (method keyword), solve_vect,
-#                                             k_sweep, _barrier_null_vectors (separated σmin, singular SVD fallback))
+#                                             k_sweep, _barrier_null_vectors (separated σmin, singular SVD fallback),
+#                                             _barrier_scaling_matrix, _barrier_scaling_matrices, _barrier_precondition!, _barrier_unprecondition)
 #   src/solvers/acceleratedmethods/beyn.jl     (tune_cheb_config and _construct_matrices_multi_k_cheb fallbacks for BarrierBIMSolver)
 # Geometry part: no matrix assembly, no eigen solve. Matrix part: one 80 x 80 Fredholm matrix (scaling factor 6, k = 8.5) and dense SVDs. Billiard: RectangleBarrierBilliard(1.0, 0.8; h = 0.9), one barrier on x = 0
 # from y = -0.8 to y = 0.1 (length 0.9). The checks are
@@ -17,18 +18,34 @@
 #     solve / solve_vect tension at an even mode-matching level far below the tension off a level;
 #   * the Chebyshev entries of Beyn: tune_cheb_config returns cfg, _construct_matrices_multi_k_cheb throws.
 #   * the Taylor backend (src/solvers/taylor/bim_kernels_recurrence.jl): _taylor_cache layout, _construct_matrices_multi_k_taylor equals the direct matrices block by block (complex and real k, diagonals, threaded, (R, nq) form).
+#   * the Chebyshev preconditioner P = blockdiag(I, Q_Γ₁, ...): construct_matrices returns Ã = P A P, so the raw blocks (kernels written out) are compared
+#     after mapping back by P⁻¹ (`bb_A0 = P⁻¹ Ã P⁻¹`), _bim_geometry carries `Qs`, solve_vect returns P x̃ with ‖Ã P⁻¹ x‖ = tension; Q is symmetric with
+#     the orthonormal-DCT eigenstructure sqrt(max(n, 1)); the location of the tension minimum at a level is the same for Ã and A.
 # Helper definitions use the prefix `bb_`.
 
-using LinearAlgebra: dot, norm, issymmetric, svdvals, diag, qr, lu, Diagonal
+using LinearAlgebra: dot, norm, issymmetric, svdvals, diag, qr, lu, Diagonal, I, eigvals, Symmetric
 using Random: MersenneTwister
 using BilliardGeometry: RectangleBarrierBilliard, barrier_curves
 using SpecialFunctions: hankelh1
 using QuantumBilliards: _barrier_node_count, _barrier_component_points, _composite_offsets, _bim_geometry, _barrier_slp_block!,
     _barrier_cross_single_entry, _barrier_fredholm_full!, _composite_cross_kernel_entry, tune_cheb_config,
-    _construct_matrices_multi_k_cheb, ChebyshevConfig, _construct_matrices_multi_k_taylor
+    _construct_matrices_multi_k_cheb, ChebyshevConfig, _construct_matrices_multi_k_taylor,
+    _barrier_scaling_matrix, _barrier_scaling_matrices, _barrier_precondition!, _barrier_unprecondition
 
-bb_billiard() = RectangleBarrierBilliard(1.0, 0.8; h = 0.9)
+bb_billiard() = RectangleBarrierBilliard(0.5625; a = 1.0, b = 0.8)
 bb_cfie(b) = CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2))
+
+# Dense P = blockdiag(I, Q_1, ...) of size n with the barrier blocks trailing.
+function bb_P(Qs, n)
+    P = Matrix{Float64}(I, n, n)
+    o = n - sum(size.(Qs, 1))
+    for Q in Qs
+        m = size(Q, 1)
+        P[o+1:o+m, o+1:o+m] = Q
+        o += m
+    end
+    return P
+end
 
 @testset "BarrierBIMSolver constructor" begin
     b = bb_billiard()
@@ -151,7 +168,9 @@ bb_besselj0_ref(z) = besselj(0, z)
     geom = _bim_geometry(s, pts)
 
     @test geom isa NamedTuple
-    @test keys(geom) == (:offs, :comp_pts, :G_outer, :R_outer, :Rfs, :Ls, :orbits)
+    @test keys(geom) == (:offs, :comp_pts, :G_outer, :R_outer, :Rfs, :Ls, :Qs, :orbits)
+    @test length(geom.Qs) == 1
+    @test geom.Qs[1] == _barrier_scaling_matrix(Float64, 16)
     @test geom.orbits === nothing                                  # no symmetry
     @test geom.offs == [1, 65, 81]
     @test length(geom.comp_pts) == 2
@@ -173,6 +192,9 @@ bb_k = 8.5
 bb_pts = evaluate_points(bb_s, bb_b, bb_k)
 bb_geom = _bim_geometry(bb_s, bb_pts)
 bb_A = construct_matrices(bb_s, bb_pts, bb_k, bb_geom; multithreaded = false)
+bb_P80 = bb_P(bb_geom.Qs, 80)
+bb_P80inv = inv(bb_P80)
+bb_A0 = bb_P80inv * bb_A * bb_P80inv                               # raw (unpreconditioned) Fredholm matrix
 
 @testset "construct_matrices(::BarrierBIMSolver)" begin
     outer, bar = 1:64, 65:80
@@ -200,11 +222,11 @@ bb_A = construct_matrices(bb_s, bb_pts, bb_k, bb_geom; multithreaded = false)
         for (i, j) in ((1, 1), (7, 3), (40, 16), (64, 9))
             xi, yi = po.xy[i]
             r = hypot(xi - pb.xy[j][1], yi - pb.xy[j][2])
-            @test bb_A[i, 64 + j] ≈ -pb.ws[j] * (im / 2) * hankelh1(0, bb_k * r) rtol = 1e-10
+            @test bb_A0[i, 64 + j] ≈ -pb.ws[j] * (im / 2) * hankelh1(0, bb_k * r) rtol = 1e-9
         end
         for (i, j) in ((1, 1), (5, 20), (16, 64), (9, 33))
             xi, yi = pb.xy[i]
-            @test bb_A[64 + i, j] ≈ -_composite_cross_kernel_entry(bb_cs, po, xi, yi, bb_k, j) rtol = 1e-12
+            @test bb_A0[64 + i, j] ≈ -_composite_cross_kernel_entry(bb_cs, po, xi, yi, bb_k, j) rtol = 1e-9
         end
     end
 
@@ -228,7 +250,9 @@ end
     Rf, L = bb_geom.Rfs[1], bb_geom.Ls[1]
     A = zeros(ComplexF64, 16, 16)
     @test _barrier_slp_block!(A, pb, Rf, L, bb_k; multithreaded = false) === A
-    @test A ≈ bb_A[65:80, 65:80] rtol = 1e-13
+    Q = bb_geom.Qs[1]
+    @test Q * A * Q ≈ bb_A[65:80, 65:80] rtol = 1e-12               # construct_matrices applies Q on both sides
+    @test A ≈ bb_A0[65:80, 65:80] rtol = 1e-9
     @test A ≈ transpose(A) rtol = 1e-13
     B = zeros(ComplexF64, 16, 16)
     _barrier_slp_block!(B, pb, Rf, L, bb_k; multithreaded = true)
@@ -275,7 +299,8 @@ end
     (; offs, comp_pts, G_outer, R_outer, Rfs, Ls) = bb_geom
     A = zeros(ComplexF64, 80, 80)
     @test _barrier_fredholm_full!(A, bb_s, comp_pts, G_outer, R_outer, Rfs, Ls, offs, bb_k; multithreaded = false) === A
-    @test A == bb_A
+    @test A ≈ bb_A0 rtol = 1e-9                                     # unpreconditioned assembly
+    @test _barrier_precondition!(A, bb_geom.Qs) ≈ bb_A rtol = 1e-12
     @test all(isfinite, A)
 end
 
@@ -302,8 +327,10 @@ end
         @test t ≈ t_lv rtol = 1e-4
         @test x isa Vector{ComplexF64}
         @test length(x) == boundary_matrix_size(s, pts_lv)
-        @test norm(x) ≈ 1 rtol = 1e-8
-        @test norm(A * x) ≈ t rtol = 1e-4
+        xt = bb_P80inv * x                                          # x = P x̃ with unit right singular vector x̃ of Ã
+        @test norm(xt) ≈ 1 rtol = 1e-8
+        @test norm(A * xt) ≈ t rtol = 1e-4
+        @test x ≈ _barrier_unprecondition(xt, bb_geom.Qs) rtol = 1e-10
     end
 end
 
@@ -502,6 +529,9 @@ bb_ge = _bim_geometry(bb_se, bb_pe)
 bb_go = _bim_geometry(bb_so, bb_po)
 bb_Ae = construct_matrices(bb_se, bb_pe, bb_k, bb_ge; multithreaded = false)
 bb_Ao = construct_matrices(bb_so, bb_po, bb_k, bb_go; multithreaded = false)
+bb_P48 = bb_P(bb_ge.Qs, 48)
+bb_P48inv = inv(bb_P48)
+bb_Ae0 = bb_P48inv * bb_Ae * bb_P48inv                             # raw reduced even matrix
 
 # fold of a full matrix onto the reduced unknowns of an orbit map: rows = fundamental nodes, columns summed over orbit images with phases
 function bb_fold(Afull, orbits)
@@ -611,7 +641,9 @@ end
 end
 
 @testset "_bim_geometry with symmetry" begin
-    @test keys(bb_ge) == (:offs, :comp_pts, :G_outer, :R_outer, :Rfs, :Ls, :orbits)
+    @test keys(bb_ge) == (:offs, :comp_pts, :G_outer, :R_outer, :Rfs, :Ls, :Qs, :orbits)
+    @test length(bb_ge.Qs) == 1 && isempty(bb_go.Qs)
+    @test bb_ge.Qs[1] == bb_geom.Qs[1]
     @test bb_geom.orbits === nothing
     @test bb_ge.orbits !== nothing
     @test fundamental_size(bb_ge.orbits) == 32                         # outer-only orbit map
@@ -648,7 +680,7 @@ end
         fund = _barrier_symmetry_orbits(Float64, bb_se, bb_pe).fundamental_indices
         for (a, j) in ((1, 1), (7, 3), (20, 16), (32, 9))               # barrier sources enter once
             xi, yi = outer_pts.xy[fund[a]]
-            @test bb_Ae[a, 32 + j] ≈ -_barrier_cross_single_entry(pb, xi, yi, bb_k, j) rtol = 1e-12
+            @test bb_Ae0[a, 32 + j] ≈ -_barrier_cross_single_entry(pb, xi, yi, bb_k, j) rtol = 1e-9
         end
     end
 
@@ -660,9 +692,9 @@ end
             imgs = findall(==(c), o.orbit_of[1:64])
             @test length(imgs) == 2
             expected = -sum(_composite_cross_kernel_entry(bb_se.outer_solver, po, xi, yi, bb_k, j) for j in imgs)
-            @test bb_Ae[32 + i, c] ≈ expected rtol = 1e-12
+            @test bb_Ae0[32 + i, c] ≈ expected rtol = 1e-9
             # the two images are mirror nodes of the same x = 0 target: the kernels coincide, so the row entry is twice the single kernel
-            @test bb_Ae[32 + i, c] ≈ 2 * (-_composite_cross_kernel_entry(bb_se.outer_solver, po, xi, yi, bb_k, imgs[1])) rtol = 1e-10
+            @test bb_Ae0[32 + i, c] ≈ 2 * (-_composite_cross_kernel_entry(bb_se.outer_solver, po, xi, yi, bb_k, imgs[1])) rtol = 1e-9
         end
     end
 
@@ -700,7 +732,8 @@ end
     (; offs, comp_pts, G_outer, R_outer, Rfs, Ls, orbits) = bb_ge
     A = fill(NaN + 0im, 48, 48)
     @test QuantumBilliards._barrier_fredholm_reduced!(A, bb_se, comp_pts, G_outer, R_outer, Rfs, Ls, offs, orbits, bb_k; multithreaded = false) === A
-    @test A == bb_Ae                                                   # overwrites the whole buffer
+    @test A ≈ bb_Ae0 rtol = 1e-9                                       # overwrites the whole buffer with the raw matrix
+    @test _barrier_precondition!(A, bb_ge.Qs) ≈ bb_Ae rtol = 1e-12
     @test all(isfinite, A)
 end
 
@@ -751,7 +784,7 @@ end
     @test solve(bb_so, bb_po, bb_k; use_krylov = false) ≈ minimum(svdvals(bb_Ao))
     t, x = solve_vect(bb_se, bb_pe, bb_k)
     @test length(x) == 48
-    @test norm(bb_Ae * x) ≈ t rtol = 1e-4
+    @test norm(bb_Ae * (bb_P48inv * x)) ≈ t rtol = 1e-4             # x = P x̃
 end
 
 # Barrier junction grading of the outer boundary. The full-frame outer loop of RectangleBarrierBilliard(1.0, 0.8; h = 0.9) is
@@ -821,4 +854,149 @@ end
             @test minimum(norm(pr.xy[i] - attach) for i in 1:ro[2]-1) < bb_min_dist(plain, attach) / 10
         end
     end
+end
+
+# Chebyshev preconditioner (src/solvers/sweepmethods/barrierbim.jl). Evidence (analytic): Q = Cᵀ diag(w) C with C the orthonormal DCT-II
+# C[n+1, j] = sqrt((2 - δ_{n0}) / N) cos(n (j - 1/2) π / N) and w_n = sqrt(max(n, 1)), so Q is symmetric positive definite and Q Cᵀ e_n = w_n Cᵀ e_n.
+# P = blockdiag(I, Q_Γ₁, ...) is applied from both sides by _barrier_precondition! and from the left by _barrier_unprecondition.
+bb_dct(N) = [(n == 0 ? sqrt(1 / N) : sqrt(2 / N)) * cos(n * (j - 1 / 2) * pi / N) for n in 0:N-1, j in 1:N]
+
+@testset "_barrier_scaling_matrix" begin
+    @testset "symmetric positive definite with eigenvalues sqrt(max(n, 1))" begin
+        for N in (2, 5, 16, 33)
+            Q = _barrier_scaling_matrix(Float64, N)
+            @test size(Q) == (N, N)
+            @test issymmetric(Q)
+            @test eigvals(Symmetric(Q)) ≈ sort(sqrt.(max.(0:N-1, 1))) rtol = 1e-12
+        end
+    end
+
+    @testset "eigenvectors are the DCT-II modes" begin
+        N = 16
+        Q = _barrier_scaling_matrix(Float64, N)
+        C = bb_dct(N)
+        @test C * transpose(C) ≈ Matrix{Float64}(I, N, N) atol = 1e-13        # orthonormal
+        @test transpose(C) * Diagonal(sqrt.(max.(0:N-1, 1))) * C ≈ Q rtol = 1e-12
+        for n in 0:N-1
+            v = C[n+1, :]
+            @test Q * v ≈ sqrt(max(n, 1)) .* v atol = 1e-12
+        end
+    end
+
+    @testset "N = 1 and element types" begin
+        @test _barrier_scaling_matrix(Float64, 1) ≈ ones(1, 1)
+        @test _barrier_scaling_matrix(Float32, 8) isa Matrix{Float32}
+        @test _barrier_scaling_matrix(Float32, 8) ≈ _barrier_scaling_matrix(Float64, 8) rtol = 1e-5
+    end
+
+    @testset "type stability" begin
+        @inferred _barrier_scaling_matrix(Float64, 16)
+        @inferred _barrier_scaling_matrix(Float32, 16)
+    end
+end
+
+@testset "_barrier_scaling_matrices" begin
+    Qs = _barrier_scaling_matrices(Float64, bb_pts)
+    @test Qs isa Vector{Matrix{Float64}}
+    @test length(Qs) == 1                                              # one barrier
+    @test Qs[1] == _barrier_scaling_matrix(Float64, 16)
+    @test Qs[1] == bb_geom.Qs[1]
+    @test _barrier_scaling_matrices(Float64, bb_pe)[1] == Qs[1]        # symmetry does not change the barrier grid
+    @test isempty(_barrier_scaling_matrices(Float64, bb_po))           # odd sector: outer boundary only
+    @test (@inferred _barrier_scaling_matrices(Float64, bb_pts)) isa Vector{Matrix{Float64}}
+    big = evaluate_points(bb_s, bb_b, 100.0)
+    @test size.(_barrier_scaling_matrices(Float64, big), 1) == [135]   # node count follows the barrier grid
+end
+
+@testset "_barrier_precondition! and _barrier_unprecondition" begin
+    Qs = bb_geom.Qs
+    rng = MersenneTwister(7)
+
+    @testset "A ← P A P, full layout" begin
+        A = randn(rng, ComplexF64, 80, 80)
+        P = bb_P(Qs, 80)
+        B = copy(A)
+        @test _barrier_precondition!(B, Qs) === B
+        @test B ≈ P * A * P rtol = 1e-12
+        @test B[1:64, 1:64] == A[1:64, 1:64]                           # outer block untouched
+    end
+
+    @testset "reduced layout: barrier unknowns are trailing" begin
+        A = randn(rng, ComplexF64, 48, 48)
+        B = _barrier_precondition!(copy(A), Qs)
+        @test B ≈ bb_P(Qs, 48) * A * bb_P(Qs, 48) rtol = 1e-12
+        @test B[1:32, 1:32] == A[1:32, 1:32]
+    end
+
+    @testset "no barriers is the identity" begin
+        A = randn(rng, ComplexF64, 10, 10)
+        @test _barrier_precondition!(copy(A), Matrix{Float64}[]) == A
+        x = randn(rng, ComplexF64, 10)
+        @test _barrier_unprecondition(x, Matrix{Float64}[]) == x
+    end
+
+    @testset "vector and matrix inputs" begin
+        P = bb_P(Qs, 80)
+        x = randn(rng, ComplexF64, 80)
+        X = randn(rng, ComplexF64, 80, 3)
+        @test _barrier_unprecondition(x, Qs) ≈ P * x rtol = 1e-12
+        @test _barrier_unprecondition(X, Qs) ≈ P * X rtol = 1e-12
+        @test _barrier_unprecondition(x, Qs) isa Vector{ComplexF64}
+        @test _barrier_unprecondition(X, Qs) isa Matrix{ComplexF64}
+        xr = randn(rng, 80)
+        @test _barrier_unprecondition(xr, Qs) ≈ P * xr rtol = 1e-12
+        x0 = copy(x)
+        _barrier_unprecondition(x, Qs)
+        @test x == x0                                                  # input not modified
+        @test (@inferred _barrier_unprecondition(x, Qs)) isa Vector{ComplexF64}
+    end
+
+    @testset "P is symmetric and consistent with the congruence" begin
+        x = randn(rng, ComplexF64, 80)
+        y = randn(rng, ComplexF64, 80)
+        @test transpose(y) * _barrier_unprecondition(x, Qs) ≈ transpose(_barrier_unprecondition(y, Qs)) * x rtol = 1e-12
+        A = randn(rng, ComplexF64, 80, 80)
+        Ã = _barrier_precondition!(copy(A), Qs)
+        # Ã x̃ = P A P x̃ = P (A x) with x = P x̃
+        @test Ã * x ≈ _barrier_unprecondition(A * _barrier_unprecondition(x, Qs), Qs) rtol = 1e-11
+        # null vector of Ã maps to a null vector of A: x̃ = P⁻¹ x
+        P = bb_P(Qs, 80)
+        @test Ã * (P \ x) ≈ P * (A * x) rtol = 1e-10
+    end
+end
+
+# Invariance of the tension minimum: Ã = P A P with P independent of k and invertible is singular exactly where A is, so the location of the
+# minimum of σmin over k at a level is the same for the preconditioned and the raw matrix (the minimum value changes). One 80 x 80 SVD per
+# evaluation, golden-section search on a fixed discretization around the mode-matching level k ≈ 6.5733 of the shared billiard.
+function bb_golden_min(f, a, b; tol = 1e-10)
+    φ = (sqrt(5) - 1) / 2
+    c, d = b - φ * (b - a), a + φ * (b - a)
+    fc, fd = f(c), f(d)
+    while b - a > tol
+        if fc < fd
+            b, d, fd = d, c, fc
+            c = b - φ * (b - a); fc = f(c)
+        else
+            a, c, fc = c, d, fd
+            d = a + φ * (b - a); fd = f(d)
+        end
+    end
+    return (a + b) / 2
+end
+
+@testset "tension minimum location is invariant under the preconditioner" begin
+    s = bb_s
+    k0 = 6.5733
+    pts = evaluate_points(s, bb_b, k0)
+    geom = _bim_geometry(s, pts)
+    P = bb_P(geom.Qs, length(pts.xy))
+    Pinv = inv(P)
+    σ_pre(k) = minimum(svdvals(construct_matrices(s, pts, k, geom; multithreaded = false)))
+    σ_raw(k) = minimum(svdvals(Pinv * construct_matrices(s, pts, k, geom; multithreaded = false) * Pinv))
+    kmin_pre = bb_golden_min(σ_pre, k0 - 0.01, k0 + 0.01)
+    kmin_raw = bb_golden_min(σ_raw, k0 - 0.01, k0 + 0.01)
+    @test abs(kmin_pre - k0) < 5e-3                                    # the window contains the level
+    @test abs(kmin_pre - kmin_raw) < 1e-6
+    @test σ_pre(kmin_pre) < 2e-3
+    @test σ_raw(kmin_raw) < 2e-3
 end

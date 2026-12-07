@@ -357,14 +357,17 @@ function build_cork_polynomial(solver::SweepBIMSolver, pts, k0::Float64, Δ::Flo
     return @timeit_debug "build_cork_polynomial" begin
         cache = _taylor_cache(solver,pts)
         if solver.symmetry === nothing
+            N = cache.N
             B,t = build_B_full(cache,k0,Δ,p; multithreaded=multithreaded)
-            (CORKPolynomial(B,k0,Δ,p,cache.N),t)
         else
             orbits = solver isa CompositeBIMSolver ? _composite_symmetry_orbits(Float64,solver,pts) : _fold_boundary(Float64,solver.billiard,length(pts.xy),solver.symmetry,solver.sym_characters)
             N = fundamental_size(orbits)
             B,t = build_B_reduced(cache,orbits,k0,Δ,p; multithreaded=multithreaded)
-            (CORKPolynomial(B,k0,Δ,p,N),t)
         end
+        for q = 0:p
+            _precondition_fredholm!(solver,view(B,q*N+1:(q+1)*N,:),cache)
+        end
+        (CORKPolynomial(B,k0,Δ,p,N),t)
     end
 end
 

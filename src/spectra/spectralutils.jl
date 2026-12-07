@@ -556,7 +556,7 @@ end
 
 # States of one Beyn or CORK window from the columns of `X`: right vectors for `states = :vectors`, left vectors for `:boundary`.
 function _beyn_window_states(solver::Union{BeynSolver,CORKSolver}, billiard, pts, ks, ts, X)
-    solver.states === :vectors && return [BIMEigenstate(ks[j], symmetrize_layer_density(solver.kernel, X[:, j], pts, billiard), ts[j], pts) for j in eachindex(ks)]
+    solver.states === :vectors && return [BIMEigenstate(ks[j], symmetrize_layer_density(solver.kernel, _unprecondition_density(solver.kernel, X[:, j], pts), pts, billiard), ts[j], pts) for j in eachindex(ks)]
     return _boundary_states(solver.kernel, billiard, ks, ts, X, pts)
 end
 

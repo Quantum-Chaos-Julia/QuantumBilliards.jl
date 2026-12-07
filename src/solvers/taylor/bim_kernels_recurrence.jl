@@ -512,6 +512,7 @@ function _construct_matrices_multi_k_taylor_full(solver::SweepBIMSolver, pts::Bo
             end
         end
     end
+    foreach(A -> _precondition_fredholm!(solver, A, cache), Tbufs)
     return Tbufs
 end
 
@@ -570,6 +571,7 @@ function _construct_matrices_multi_k_taylor_reduced(solver::SweepBIMSolver, pts:
             end
         end
     end
+    foreach(A -> _precondition_fredholm!(solver, A, cache), Tbufs)
     return Tbufs
 end
 
@@ -672,6 +674,9 @@ function _construct_matrices_multi_k_taylor_derivatives_full(solver::SweepBIMSol
             end
         end
     end
+    for bufs in (Abufs, dAbufs, ddAbufs), A in bufs
+        _precondition_fredholm!(solver, A, cache)
+    end
     return Abufs, dAbufs, ddAbufs
 end
 
@@ -733,6 +738,9 @@ function _construct_matrices_multi_k_taylor_derivatives_reduced(solver::SweepBIM
                 ddAbufs[q][arow, bcol] = ddv
             end
         end
+    end
+    for bufs in (Abufs, dAbufs, ddAbufs), A in bufs
+        _precondition_fredholm!(solver, A, cache)
     end
     return Abufs, dAbufs, ddAbufs
 end
