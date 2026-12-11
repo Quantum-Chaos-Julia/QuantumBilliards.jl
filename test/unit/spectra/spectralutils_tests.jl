@@ -1070,7 +1070,7 @@ end
         @test lines[3] == "  solver: Symbol"
         @test lines[4] == "  k range: [1, 3]"
         @test lines[5] == "  tension: min = 1.000e-03, median = 2.000e-03, max = 3.000e-03"
-        @test lines[6] == "  k_im   : min = 0.000e+00, median = 0.000e+00, max = 0.000e+00"
+        @test lines[6] == "  |k_im| : min = 0.000e+00, median = 0.000e+00, max = 0.000e+00"
         @test lines[7] == "  stored states: none"
         @test length(lines) == 7                           # no trailing newline
     end
@@ -1090,7 +1090,7 @@ end
         @test lines[1] == "SpectralData with 0 states"
         @test lines[4] == "  k range: -"
         @test lines[5] == "  tension: -"
-        @test lines[6] == "  k_im   : -"
+        @test lines[6] == "  |k_im| : -"
         @test lines[7] == "  stored states: none"
         @test sprint(show, d) == "SpectralData(0 states)"
     end
