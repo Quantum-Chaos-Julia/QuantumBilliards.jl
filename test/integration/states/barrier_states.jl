@@ -83,7 +83,7 @@ end
 # billiard: RectangleBarrierBilliard(1.0, 0.8; h = 0.9), full frame
 # symmetry: None
 # reference: Dirichlet condition on the barrier faces (ψ small in a strip next to the barrier), outer perimeter 7.2, barrier excluded from the boundary function
-# functions to test: wavefunction (u path), boundary_function, husimi_function, _outer_perimeter, _outer_range
+# functions to test: wavefunction (u path), boundary_function, husimi_function, outer_perimeter, _outer_range
 @testset "Beyn (barrier CFIE) states - Rectangle with barrier - Barrier faces and boundary function" begin
     S = _bs_setup()
     sb = only(S.data_b.states)

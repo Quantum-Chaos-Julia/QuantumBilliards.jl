@@ -61,7 +61,7 @@ function _boundary_states_group!(out, states::AbstractVector{BasisEigenstate{K,T
     basis = states[first(idx)].basis
     k_basis = states[first(idx)].k_basis
     kmax = maximum(states[i].k for i in idx)
-    N = _debroglie_grid_size(kmax, L, ppw)
+    N = debroglie_grid_size(kmax, L, ppw)
     pts = boundary_coords(billiard, sampler, N)
     G, dY = gradient_matrices(basis, k_basis, pts.xy; multithreaded)
     nx = getindex.(pts.normal, 1)

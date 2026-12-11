@@ -1,6 +1,6 @@
 # Unit tests for the barrier-state part of
 #   src/states/wavefunctions.jl     (ϕ_barrier, _density_kernel(::BarrierBIMSolver, ...), solver-free wavefunction of a barrier state)
-#   src/states/boundaryfunctions.jl (_rellich fallbacks for AbsBIMSolver / Nothing, _outer_perimeter with barriers, boundary_function(state, billiard))
+#   src/states/boundaryfunctions.jl (_rellich fallbacks for AbsBIMSolver / Nothing, outer_perimeter with barriers, boundary_function(state, billiard))
 #   src/states/boundarystates.jl    (_normalize_u! kernel-aware method and the 3-argument delegation)
 # References
 #   * ϕ_barrier: written out with direct Hankel functions on the 80 nodes of evaluate_points(BarrierBIMSolver, RectangleBarrierBilliard(1.0, 0.8; h = 0.9), 5.0);
@@ -13,7 +13,7 @@ using LinearAlgebra: norm
 using Random: MersenneTwister
 using SpecialFunctions: hankelh1, bessely0
 using BilliardGeometry: RectangleBarrierBilliard
-using QuantumBilliards: ϕ_barrier, ϕ_cfie, _rellich, _normalize_u!, _outer_perimeter, solve_state
+using QuantumBilliards: ϕ_barrier, ϕ_cfie, _rellich, _normalize_u!, outer_perimeter, solve_state
 
 bw_billiard() = RectangleBarrierBilliard(0.5625; a = 1.0, b = 0.8)
 bw_solver(b) = BarrierBIMSolver(CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2)))
@@ -70,7 +70,7 @@ end
         @test _rellich(pts, u1, k) ≈ 1 atol = 1e-12
         @test n1 ≈ _rellich(pts, u, k) rtol = 1e-12
     end
-    @test _outer_perimeter(circ, Float64) ≈ 2pi
+    @test outer_perimeter(circ, Float64) ≈ 2pi
 end
 
 @testset "barrier state: wavefunction and boundary_function" begin
@@ -80,8 +80,8 @@ end
     ten, vec, u, bnd_norm = solve_state(s, pts, k, b; multithreaded = false)
     state = BIMEigenstate(k, vec, ten, pts; u, bnd_norm)
 
-    @testset "_outer_perimeter" begin
-        @test _outer_perimeter(b, Float64) ≈ 7.2                  # outer loop only, 2 (2 + 1.6); the barrier is not counted
+    @testset "outer_perimeter" begin
+        @test outer_perimeter(b, Float64) ≈ 7.2                  # outer loop only, 2 (2 + 1.6); the barrier is not counted
     end
 
     @testset "u-path wavefunction is the single layer on all nodes" begin

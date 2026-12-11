@@ -18,7 +18,7 @@ using Random: MersenneTwister
 using QuantumBilliards: _level_clusters, _pts_groups, _complex_state, _adjoint_inverse_iteration, _left_residuals, _left_null_vectors
 using QuantumBilliards: _boundary_state, _boundary_states, _normalize_u!, _group_indices
 using QuantumBilliards: boundary_states, _rellich, get_boundary_curves_with_ignored, FourierNodes, boundary_coords,
-                        _debroglie_grid_size, gradient_matrices
+                        debroglie_grid_size, gradient_matrices
 
 const BS_J01 = 2.404825557695773
 const BS_J11 = 3.8317059702075125
@@ -49,7 +49,7 @@ end
 # Boundary points of a state in the way boundary_states samples them for a group with largest wavenumber k.
 function bs_grid(billiard, k; ppw=5.0)
     boundary = get_boundary_curves_with_ignored(billiard)
-    N = _debroglie_grid_size(k, CompositeCurve(boundary).length, ppw)
+    N = debroglie_grid_size(k, CompositeCurve(boundary).length, ppw)
     return boundary_coords(billiard, FourierNodes([2, 3, 5], [crv.length for crv in boundary]), N)
 end
 

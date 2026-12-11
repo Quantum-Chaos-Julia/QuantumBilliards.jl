@@ -23,7 +23,7 @@ include("utils/billiardutils.jl")
 export make_triangle_and_basis, adapt_basis
 include("solvers/boundarypoints.jl")
 export BoundaryPoints
-export boundary_s, component_offsets, points_in_billiard
+export boundary_s, component_offsets, points_in_billiard, boundary_coords
 include("solvers/boundarygeomcache.jl")
 export BoundaryPanelArrays, BoundaryGeomCache, boundary_geom_cache, component_normals
 export flatten_boundary_components, flatten_boundary_ds
@@ -113,6 +113,8 @@ include("states/husimifunctions.jl")
 
 export wavefunction, compute_psi, boundary_limits #wavefunction_norm 
 export get_boundary_curves_with_ignored, boundary_function, momentum_function, husimi_function, boundary_states, compute_boundary_functions
+
+public weyl_inputs, boundary_orbits, debroglie_grid_size, outer_perimeter
 
 
 end

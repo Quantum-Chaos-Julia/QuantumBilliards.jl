@@ -133,7 +133,7 @@ function boundary_function(state::BasisEigenstate, billiard::AbsBilliard; ppw::R
     crv_lengths = [crv.length for crv in boundary]
     sampler = FourierNodes([2,3,5],crv_lengths)
     L = CompositeCurve(boundary).length
-    N = _debroglie_grid_size(k, L, ppw)
+    N = debroglie_grid_size(k, L, ppw)
     pts = boundary_coords(billiard, sampler, N)
     dX, dY = gradient_matrices(basis, state.k_basis, pts.xy; multithreaded)
     nx = getindex.(pts.normal,1)
@@ -147,7 +147,7 @@ function boundary_function(state::BasisEigenstate, billiard::AbsBilliard; ppw::R
         u = apply_symmetries_to_boundary_function(u, basis.symmetries, basis.sym_characters)
     end
     T = eltype(pts.s)
-    return BoundaryFunction(u, pts.s, pts.ds, T(k), T(norm), _outer_perimeter(billiard, T), 1:length(u))
+    return BoundaryFunction(u, pts.s, pts.ds, T(k), T(norm), outer_perimeter(billiard, T), 1:length(u))
 end
 
 """
@@ -194,8 +194,15 @@ function _outer_range(pts::BoundaryPoints{T}) where {T<:Real}
     return 1:count(==(one(T)), pts.w_dm)
 end
 
-# Perimeter of the outer boundary loop of `billiard`.
-function _outer_perimeter(billiard::AbsBilliard, ::Type{T}) where {T<:Real}
+"""
+    outer_perimeter(billiard::AbsBilliard, ::Type{T}) where {T<:Real} → L::T
+
+Perimeter of the outer boundary loop of the complete (unfolded) `billiard`:
+the full boundary for simply connected billiards, the first boundary component
+for billiards with holes, and the reconstructed outer loop for billiards with
+barriers. This is the `L` stored in the [`BoundaryFunction`](@ref) of a BIM state.
+"""
+function outer_perimeter(billiard::AbsBilliard, ::Type{T}) where {T<:Real}
     if barrier_count(billiard) > 0
         outer = first(BilliardGeometry._reconstruct_curves(only(outer_boundary_components(billiard).curves), billiard.symmetries))
         return T(sum(crv.length for crv in outer))
@@ -221,7 +228,7 @@ end
 # Solver-free boundary function of a stored-`u` state; the perimeter `L` comes from `billiard`. No `solver` is
 # available here to recompute a missing `state.u`, so a missing `u` throws.
 function boundary_function(state::BIMEigenstate{K,T}, billiard::AbsBilliard) where {K,T<:Real}
-    return _bim_boundary_function(state, _stored_boundary_u(state), state.bnd_norm, _outer_perimeter(billiard, T))
+    return _bim_boundary_function(state, _stored_boundary_u(state), state.bnd_norm, outer_perimeter(billiard, T))
 end
 
 """
@@ -242,7 +249,7 @@ function boundary_function(state::BIMEigenstate{K,T}, billiard::AbsBilliard, sol
     if u === nothing
         _, _, u, norm = solve_state(_bim_kernel(solver), state.pts, state.k, billiard; multithreaded)
     end
-    return _bim_boundary_function(state, u, norm, _outer_perimeter(billiard, T))
+    return _bim_boundary_function(state, u, norm, outer_perimeter(billiard, T))
 end
 
 """

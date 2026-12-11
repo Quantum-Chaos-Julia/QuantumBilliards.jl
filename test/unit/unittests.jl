@@ -72,4 +72,5 @@ end
 
 @group "quality" begin
     run_file("unit/quality/aqua_tests.jl")
+    run_file("unit/quality/public_api_tests.jl")
 end

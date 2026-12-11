@@ -1,5 +1,5 @@
 # Integration tests for the boundary normal derivative u = d_n psi that `solve_state` returns for the BIM solvers (src/solvers/sweepmethods/
-# sweepmethods.jl: `solve_state(::Union{DLP,CFIE})`, `_bim_normal_derivative`, `_boundary_orbits`). u comes from the LEFT singular vector l of the
+# sweepmethods.jl: `solve_state(::Union{DLP,CFIE})`, `_bim_normal_derivative`, `boundary_orbits`). u comes from the LEFT singular vector l of the
 # Fredholm matrix at a single wavenumber, u_raw = l ./ ds without conjugation, expanded to the full boundary with the orbit phases when a
 # symmetry is active, then Rellich normalised. The same code path serves DLP, CFIE and CompositeBIMSolver.
 # Comparisons are made after the least-squares scaling (arbitrary complex phase and normalisation), so nothing is pinned.
@@ -13,7 +13,7 @@
 using LinearAlgebra: norm, dot
 using SpecialFunctions: besselj, bessely
 using StaticArrays: SVector
-using QuantumBilliards: solve_state, _rellich, _boundary_orbits
+using QuantumBilliards: solve_state, _rellich, boundary_orbits
 
 # Normal derivative of psi_{mn} of RectangleBilliard(a, b) at the boundary points.
 function bf_rectangle_u(pts, a, b, m, n)
@@ -44,7 +44,7 @@ function bf_rectangle_check(solver, billiard, m, n)
     pts = evaluate_points(solver, billiard, k)
     ten, _, u, bnd_norm = solve_state(solver, pts, k, billiard; multithreaded=false)
     ref = bf_rectangle_u(pts, 1.0, 0.7, m, n)
-    idx = solver.symmetry === nothing ? collect(eachindex(ref)) : _boundary_orbits(solver, pts, billiard).fundamental_indices
+    idx = solver.symmetry === nothing ? collect(eachindex(ref)) : boundary_orbits(solver, pts, billiard).fundamental_indices
     c = 1 / norm(pts.ds[idx] .* ref[idx])
     rellich_ref = _rellich(pts, c .* ref, k)
     return (; ten, npts=length(pts), nu=length(u), residual=bf_scaled_residual(u, ref, pts.ds), rellich_dev=abs(bnd_norm / rellich_ref - 1),
@@ -86,7 +86,7 @@ end
 # billiard: Rectangle (RectangleBilliard(1.0, 0.7))
 # symmetry: D2 sector (chi_Y, chi_X) = (1, -1)
 # reference: analytic, u = d_n psi_{3,2} at k = pi sqrt(9/4 + 4/1.96)
-# functions to test: solve_state, _boundary_orbits, _bim_normal_derivative (reduced l expanded to the full boundary)
+# functions to test: solve_state, boundary_orbits, _bim_normal_derivative (reduced l expanded to the full boundary)
 @testset "Sweep (CFIE) - Rectangle - graded u, sector (1, -1) (k = 6.5076)" begin
     b = RectangleBilliard(1.0, 0.7)
     bf_check_rectangle(bf_rectangle_check(CombinedFieldIntegralEquationSolver(10.0, b; grading=GlobalCornerGrading(), sym_characters=(1, -1)), b, 3, 2))
@@ -97,7 +97,7 @@ end
 # billiard: Rectangle (RectangleBilliard(1.0, 0.7))
 # symmetry: D2 sector (chi_Y, chi_X) = (1, -1)
 # reference: analytic, u = d_n psi_{3,2} at k = pi sqrt(9/4 + 4/1.96)
-# functions to test: solve_state, _boundary_orbits, _bim_normal_derivative (reduced l expanded to the full boundary)
+# functions to test: solve_state, boundary_orbits, _bim_normal_derivative (reduced l expanded to the full boundary)
 @testset "Sweep (DLP) - Rectangle - graded u, sector (1, -1) (k = 6.5076)" begin
     b = RectangleBilliard(1.0, 0.7)
     bf_check_rectangle(bf_rectangle_check(DoubleLayerPotentialSolver(10.0, b; grading=GlobalCornerGrading(), sym_characters=(1, -1)), b, 3, 2))
@@ -154,7 +154,7 @@ end
 # billiard: C3 (C3Billiard(0.2))
 # symmetry: NFoldRotation(3), complex irrep s = 1
 # reference: cross-kernel, CFIE and DLP u at the Beyn level k = 8.389362888535 (overlap near 1), complex phases
-# functions to test: solve_state, _boundary_orbits (rotation sector), _bim_normal_derivative (complex phases)
+# functions to test: solve_state, boundary_orbits (rotation sector), _bim_normal_derivative (complex phases)
 @testset "Sweep (CFIE vs DLP) - C3 - complex irrep s = 1 (k = 8.3894)" begin
     bf_c3_check(1, 8.389362888535)
 end
@@ -164,7 +164,7 @@ end
 # billiard: C3 (C3Billiard(0.2))
 # symmetry: NFoldRotation(3), complex irrep s = 2
 # reference: cross-kernel, CFIE and DLP u at the Beyn level k = 11.400292336799 (overlap near 1), complex phases
-# functions to test: solve_state, _boundary_orbits (rotation sector), _bim_normal_derivative (complex phases)
+# functions to test: solve_state, boundary_orbits (rotation sector), _bim_normal_derivative (complex phases)
 @testset "Sweep (CFIE vs DLP) - C3 - complex irrep s = 2 (k = 11.4003)" begin
     bf_c3_check(2, 11.400292336799)
 end

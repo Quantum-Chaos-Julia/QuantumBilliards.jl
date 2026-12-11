@@ -517,7 +517,7 @@ end
 #   * the odd-sector matrix is the reduced CFIE matrix of the outer solver, the even-sector outer-outer and barrier-barrier blocks
 #     are the reduced CFIE matrix and the full barrier block.
 # No eigen-solves.
-using QuantumBilliards: _barrier_active, _barrier_symmetry_orbits, _boundary_orbits, orbit_size, fundamental_size,
+using QuantumBilliards: _barrier_active, _barrier_symmetry_orbits, boundary_orbits, orbit_size, fundamental_size,
     _cfie_fredholm_reduced!
 
 bb_cfie_sym(b, chars) = CombinedFieldIntegralEquationSolver(6.0, b; min_pts = 64, grading = GlobalCornerGrading(kressq = 2), sym_characters = chars)
@@ -625,8 +625,8 @@ end
         @test_throws ArgumentError _barrier_symmetry_orbits(Float64, bb_s, bb_pts)
     end
 
-    @testset "_boundary_orbits agrees" begin
-        oe = _boundary_orbits(bb_se, bb_pe, bb_b)
+    @testset "boundary_orbits agrees" begin
+        oe = boundary_orbits(bb_se, bb_pe, bb_b)
         o = _barrier_symmetry_orbits(Float64, bb_se, bb_pe)
         @test oe.orbit_of == o.orbit_of
         @test oe.fundamental_indices == o.fundamental_indices

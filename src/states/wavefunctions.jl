@@ -29,9 +29,13 @@ function pad_limits(xlim, ylim; padding::Real = 0.01)
     return (xlim[1] - padding, xlim[2] + padding), (ylim[1] - padding, ylim[2] + padding)
 end
 
-# Number of grid points needed to sample a length `d` at `ppw` points per de
-# Broglie wavelength `2π/k`, floored at a minimum of 512 points.
-_debroglie_grid_size(k::Real, d::Real, ppw::Real) = max(round(Int, k * d * ppw / (2 * pi)), 512)
+"""
+    debroglie_grid_size(k::Real, d::Real, ppw::Real) → n::Int
+
+Number of grid points needed to sample a length `d` at `ppw` points per de
+Broglie wavelength `2π/k`, floored at a minimum of 512 points.
+"""
+debroglie_grid_size(k::Real, d::Real, ppw::Real) = max(round(Int, k * d * ppw / (2 * pi)), 512)
 
 # Uniform grid of `n` points of type `T` spanning `lim = (lo, hi)`.
 _uniform_grid(::Type{T}, lim, n::Integer) where {T<:Real} = collect(range(T(lim[1]), T(lim[2]), length = n))
@@ -555,7 +559,7 @@ function wavefunction(state::S, billiard::AbsBilliard; ppw::Real = 5.0, inside_o
         L = CompositeCurve(get_boundary_curves(billiard)).length
         xlim, ylim = boundary_limits(get_boundary_curves(billiard); grd = max(1000, round(Int, k * L * ppw / (2 * pi))))
         dx = xlim[2] - xlim[1]; dy = ylim[2] - ylim[1]
-        nx = _debroglie_grid_size(k, dx, ppw); ny = _debroglie_grid_size(k, dy, ppw)
+        nx = debroglie_grid_size(k, dx, ppw); ny = debroglie_grid_size(k, dy, ppw)
         x_grid::Vector{type} = _uniform_grid(type, xlim, nx); y_grid::Vector{type} = _uniform_grid(type, ylim, ny)
         if ~isnothing(symmetries)
             has_x = any(s -> s isa BilliardGeometry.XAxisReflection, symmetries)

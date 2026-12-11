@@ -1,5 +1,5 @@
 # Unit tests for the solver-agnostic helpers of
-#   src/solvers/sweepmethods/sweepmethods.jl   (_fold_boundary, _infer_bim_symmetry, _boundary_orbits, symmetrize_layer_density,
+#   src/solvers/sweepmethods/sweepmethods.jl   (_fold_boundary, _infer_bim_symmetry, boundary_orbits, symmetrize_layer_density,
 #                                               _bim_normal_derivative for every BIM kernel, _bim_dlp_cross_kernel_entry,
 #                                               and the symmetric-holes plumbing _orbit_character_args,
 #                                               _fold_group, _bim_node_multiple, _bim_round_nodes, _bim_node_count)
@@ -13,7 +13,7 @@
 # argument checks and the identities that tie the helpers together are checked. The generic solve_wavenumber and k_sweep of
 # this file solve eigenproblems and belong to the integration tier; solve_state is covered there with the DLP and CFIE kernels.
 # _bim_normal_derivative maps the left singular vector l of a Fredholm matrix to the full-boundary u = l ./ ds (no conjugation,
-# every kernel); with a symmetry the reduced l ./ ds is expanded through the orbit map of _boundary_orbits (single curve or composite).
+# every kernel); with a symmetry the reduced l ./ ds is expanded through the orbit map of boundary_orbits (single curve or composite).
 # No eigen solves. Helper definitions use the prefix `sw_`.
 # _orbit_character_args turns the stored character tuple into the arguments that follow the symmetry in symmetry_index_orbits /
 # group_symmetry_orbits; _fold_group is the same fold for one boundary group of a billiard with holes (group 0 is the outer boundary,
@@ -25,7 +25,7 @@
 using SpecialFunctions: hankelh1
 using StaticArrays: SVector
 using QuantumBilliards: _fold_boundary, _infer_bim_symmetry, symmetrize_layer_density, _bim_normal_derivative,
-                        _boundary_orbits, _composite_symmetry_orbits,
+                        boundary_orbits, _composite_symmetry_orbits,
                         _bim_dlp_cross_kernel_entry, _orbit_character_args, _fold_group,
                         _bim_node_multiple, _bim_round_nodes, _bim_solver_node_multiple, _bim_node_count
 
@@ -546,26 +546,26 @@ end
     end
 end
 
-@testset "_boundary_orbits" begin
+@testset "boundary_orbits" begin
     rect = RectangleBilliard(1.0, 0.7)
     c3 = C3Billiard(0.02)
 
     @testset "single curve, reflection sector equals _fold_boundary" begin
         solver = DoubleLayerPotentialSolver(10.0, rect; sym_characters=(1, -1))
         pts = evaluate_points(solver, rect, 10.0)
-        orbits = _boundary_orbits(solver, pts, rect)
+        orbits = boundary_orbits(solver, pts, rect)
         @test orbits isa BilliardGeometry.SymmetryOrbitMap{Float64}
         @test sw_same_orbits(orbits, _fold_boundary(Float64, rect, length(pts), solver.symmetry, solver.sym_characters))
         @test orbits.full_size == length(pts)
         csolver = CombinedFieldIntegralEquationSolver(10.0, rect; sym_characters=(1, -1))
         cpts = evaluate_points(csolver, rect, 10.0)
-        @test sw_same_orbits(_boundary_orbits(csolver, cpts, rect), _fold_boundary(Float64, rect, length(cpts), csolver.symmetry, csolver.sym_characters))
+        @test sw_same_orbits(boundary_orbits(csolver, cpts, rect), _fold_boundary(Float64, rect, length(cpts), csolver.symmetry, csolver.sym_characters))
     end
 
     @testset "single curve, rotation sector equals _fold_boundary" begin
         solver = DoubleLayerPotentialSolver(10.0, c3; sym_characters=(1,))
         pts = evaluate_points(solver, c3, 10.0)
-        orbits = _boundary_orbits(solver, pts, c3)
+        orbits = boundary_orbits(solver, pts, c3)
         @test sw_same_orbits(orbits, _fold_boundary(Float64, c3, length(pts), solver.symmetry, solver.sym_characters))
         @test orbits.fundamental_size == length(pts) ÷ 3
     end
@@ -573,7 +573,7 @@ end
     @testset "composite solver equals _composite_symmetry_orbits" begin
         b = hf_symmetrized_disc_billiard()
         solver, pts = sw_composite_d2(b, (1, -1))
-        orbits = _boundary_orbits(solver, pts, b)
+        orbits = boundary_orbits(solver, pts, b)
         @test sw_same_orbits(orbits, _composite_symmetry_orbits(Float64, solver, pts))
         @test orbits.full_size == 80 && orbits.fundamental_size == 20
     end
@@ -581,10 +581,10 @@ end
     @testset "no symmetry throws ArgumentError" begin
         solver = DoubleLayerPotentialSolver(10.0, rect)
         pts = evaluate_points(solver, rect, 10.0)
-        @test_throws ArgumentError _boundary_orbits(solver, pts, rect)
+        @test_throws ArgumentError boundary_orbits(solver, pts, rect)
         b = hf_symmetrized_disc_billiard()
         plain, plain_pts = sw_composite_d2(b, ())
-        @test_throws ArgumentError _boundary_orbits(plain, plain_pts, b)
+        @test_throws ArgumentError boundary_orbits(plain, plain_pts, b)
     end
 end
 
@@ -624,7 +624,7 @@ end
         for solver in (DoubleLayerPotentialSolver(10.0, c3; sym_characters=(1,)),
                        CombinedFieldIntegralEquationSolver(10.0, c3; sym_characters=(1,)))
             pts = evaluate_points(solver, c3, 10.0)
-            orbits = _boundary_orbits(solver, pts, c3)
+            orbits = boundary_orbits(solver, pts, c3)
             lvec = ComplexF64[b + 0.5im * b for b in 1:orbits.fundamental_size]
             u = _bim_normal_derivative(solver, pts, lvec, c3)
             reduced = lvec ./ pts.ds[orbits.fundamental_indices]

@@ -104,8 +104,22 @@ function _weyl_angles(billiard::AbsBilliard, fundamental_only::Bool)
     return corner_angles(billiard; fundamental=fundamental_only)
 end
 
-# Area, boundary length and corner angles of the Weyl law of `billiard`.
-function _weyl_inputs(billiard::AbsBilliard, fundamental_only::Bool)
+"""
+    weyl_inputs(billiard::AbsBilliard, fundamental_only::Bool) → (A, L, angles)
+
+Area `A`, boundary length `L` and corner angles `angles` entering the Weyl law
+of `billiard`, as used by [`k_at_state`](@ref) and [`state_at_k`](@ref).
+
+## Arguments
+* `billiard::AbsBilliard`: Billiard whose Weyl law is evaluated.
+* `fundamental_only::Bool`: When `false`, the inputs of the complete billiard. When `true`, the inputs of the desymmetrized fundamental domain with Dirichlet conditions on every symmetry wall (the all-Dirichlet sector); corners where a symmetry wall meets the boundary are omitted.
+
+## Returns
+* `A::Real`: Area.
+* `L::Real`: Boundary length, including the symmetry-wall cuts when `fundamental_only = true`.
+* `angles::Vector`: Interior corner angles; empty for smooth boundaries.
+"""
+function weyl_inputs(billiard::AbsBilliard, fundamental_only::Bool)
     A, L = _weyl_area_length(billiard, fundamental_only)
     return A, L, _weyl_angles(billiard, fundamental_only)
 end
@@ -127,7 +141,7 @@ corner correction) reaches `state`.
   the corner correction omits the cut/hole junction corners (an O(1) constant).
 """
 function k_at_state(state, billiard::AbsBilliard; fundamental_only::Bool=false)
-    A, L, angles = _weyl_inputs(billiard, fundamental_only)
+    A, L, angles = weyl_inputs(billiard, fundamental_only)
     return isempty(angles) ? k_at_state(state, A, L) : k_at_state(state, A, L, angles)
 end
 
@@ -147,7 +161,7 @@ state_at_k(k, A, L) = weyl_law(k, A, L)
 state_at_k(k, A, L, corner_angles) = weyl_law(k, A, L, corner_angles)
 
 function state_at_k(k, billiard::AbsBilliard; fundamental_only::Bool=false)
-    A, L, angles = _weyl_inputs(billiard, fundamental_only)
+    A, L, angles = weyl_inputs(billiard, fundamental_only)
     return isempty(angles) ? state_at_k(k, A, L) : state_at_k(k, A, L, angles)
 end
 

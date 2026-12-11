@@ -6,7 +6,7 @@
 #     (physical edges from `get_boundary_curves` plus the two `SymmetryWall` cuts), four right-angle corners
 # No eigen-solves: every expected value is analytic or a consistency identity.
 #
-# Billiards with holes and a nonempty registry (B4): _has_reduced_holes, _weyl_area_length, _weyl_angles, _weyl_inputs and the four accessors
+# Billiards with holes and a nonempty registry (B4): _has_reduced_holes, _weyl_area_length, _weyl_angles, weyl_inputs and the four accessors
 #   k_at_state, state_at_k, spectral_density, k_range_for_states built on them. Reference billiards are local minimal types: the quarter square
 #   [0,1]^2 of RectangleBilliard(1.0, 1.0) (D2 registry, full region [-1,1]^2, area 4, perimeter 8, four right-angle corners) with circular
 #   holes of radius r given in the full frame. With G' the symmetry group of the holes (|G'| = length(get_symmetry_group) + 1) the
@@ -17,7 +17,7 @@
 # Dirichlet-desymmetrized Weyl law: RectangleBilliard(1.0, 0.5) with fundamental_only = true against the exact all-Dirichlet quadrant count.
 
 using StaticArrays: SVector
-using QuantumBilliards: k_at_state, corner_correction, _has_reduced_holes, _weyl_area_length, _weyl_angles, _weyl_inputs, _ignored_length
+using QuantumBilliards: k_at_state, corner_correction, _has_reduced_holes, _weyl_area_length, _weyl_angles, weyl_inputs, _ignored_length
 
 @testset "corner_correction" begin
     # per-corner term (pi^2 - c^2)/(24 pi c)
@@ -238,7 +238,7 @@ end
     uf_NTOL = 2     # Weyl law with corner term misses the exact counting function by O(1) levels
 
     @testset "inputs" begin
-        A, L, angles = _weyl_inputs(r, true)
+        A, L, angles = weyl_inputs(r, true)
         @test A ≈ 0.5
         @test L ≈ 3.0                                  # full perimeter 6 / 4 plus the two symmetry walls 0.5 + 1.0
         @test angles ≈ fill(pi / 2, 4)
@@ -270,7 +270,7 @@ end
     @test state_at_k(25.0, r) == state_at_k(25.0, r; fundamental_only=false)
     @test spectral_density(25.0, r) == spectral_density(25.0, r; fundamental_only=false)
     @test k_range_for_states(r, 10, 50) == k_range_for_states(r, 10, 50; fundamental_only=false)
-    @test _weyl_inputs(r, false)[1:2] == (2.0, 6.0)
+    @test weyl_inputs(r, false)[1:2] == (2.0, 6.0)
     @test k_at_state(30, r) != k_at_state(30, r; fundamental_only=true)
 end
 
@@ -284,7 +284,7 @@ end
         for fo in (false, true)
             A, L = _weyl_area_length(tri, fo)
             @test L ≈ perimeter
-            @test _weyl_inputs(tri, fo)[2] ≈ perimeter
+            @test weyl_inputs(tri, fo)[2] ≈ perimeter
         end
         # the ignored length is exactly what the physical boundary is missing
         n_ign = count(==(Ig), bcs)
@@ -459,38 +459,38 @@ end
     @test isempty(_weyl_angles(uf_annulus_shifted(), true))
 end
 
-@testset "_weyl_inputs" begin
+@testset "weyl_inputs" begin
     # the triple of _weyl_area_length and _weyl_angles
     for b in (uf_four_discs(), uf_x_disc(), uf_plain_disc()), fundamental_only in (true, false)
-        A, L, angles = _weyl_inputs(b, fundamental_only)
+        A, L, angles = weyl_inputs(b, fundamental_only)
         @test (A, L) == _weyl_area_length(b, fundamental_only)
         @test angles == _weyl_angles(b, fundamental_only)
     end
     # four discs: the reduced inputs are the complete ones divided by |G'| = 4 plus the outer wall length 2, with one corner instead of four
     b = uf_four_discs()
-    Af, Lf, anglesf = _weyl_inputs(b, false)
+    Af, Lf, anglesf = weyl_inputs(b, false)
     @test Af ≈ 4 - 4 * pi * 0.01 rtol = uf_RTOL
     @test Lf ≈ 8 + 4 * 2pi * 0.1 rtol = uf_RTOL
     @test anglesf ≈ fill(pi / 2, 4)
-    A, L, angles = _weyl_inputs(b, true)
+    A, L, angles = weyl_inputs(b, true)
     @test A ≈ Af / 4 rtol = uf_RTOL
     @test L ≈ Lf / 4 + 2 rtol = uf_RTOL
     @test angles ≈ [pi / 2]
     # G' = {e}: area and angles identical to the unreduced inputs (the length is broken, see _weyl_area_length)
     b1 = uf_plain_disc()
-    @test _weyl_inputs(b1, true)[1] == _weyl_inputs(b1, false)[1]
-    @test _weyl_inputs(b1, true)[3] == _weyl_inputs(b1, false)[3]
-    @test _weyl_inputs(b1, true)[2] ≈ _weyl_inputs(b1, false)[2] rtol = uf_RTOL
+    @test weyl_inputs(b1, true)[1] == weyl_inputs(b1, false)[1]
+    @test weyl_inputs(b1, true)[3] == weyl_inputs(b1, false)[3]
+    @test weyl_inputs(b1, true)[2] ≈ weyl_inputs(b1, false)[2] rtol = uf_RTOL
     # billiards without holes, and the empty-registry (center-shifted) Sinai billiard, keep the old inputs
     c = CircleBilliard(1.0)
-    @test _weyl_inputs(c, true) == (_weyl_area_length(c, true)..., corner_angles(c))
+    @test weyl_inputs(c, true) == (_weyl_area_length(c, true)..., corner_angles(c))
     s = uf_sinai_shifted()
-    @test _weyl_inputs(s, true) == (fundamental_area(s), sum(crv.length for crv in get_boundary_curves(s)), corner_angles(s))
-    @test _weyl_inputs(s, false)[1] ≈ 4 - pi * 0.09 rtol = uf_RTOL
+    @test weyl_inputs(s, true) == (fundamental_area(s), sum(crv.length for crv in get_boundary_curves(s)), corner_angles(s))
+    @test weyl_inputs(s, false)[1] ≈ 4 - pi * 0.09 rtol = uf_RTOL
     # origin-centered Sinai (G' = D4): area an eighth of the complete one, one corner
     d4 = SinaiBilliard(1.0, 0.3)
-    Af, Lf, anglesf = _weyl_inputs(d4, false)
-    A8, L8, angles8 = _weyl_inputs(d4, true)
+    Af, Lf, anglesf = weyl_inputs(d4, false)
+    A8, L8, angles8 = weyl_inputs(d4, true)
     @test Af ≈ 4 - pi * 0.09 rtol = uf_RTOL
     @test Lf ≈ 8 + 2pi * 0.3 rtol = uf_RTOL
     @test anglesf ≈ fill(pi / 2, 4)

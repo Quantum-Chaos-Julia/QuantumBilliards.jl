@@ -1,5 +1,5 @@
 # Unit tests for
-#   src/states/wavefunctions.jl   (grid helpers pad_limits, _debroglie_grid_size, rectify_grid, boundary_limits,
+#   src/states/wavefunctions.jl   (grid helpers pad_limits, debroglie_grid_size, rectify_grid, boundary_limits,
 #                                  _is_inside_full, _wavefunction_grid, _mask_fill, _bim_kernel;
 #                                  the layer potentials phi_slp / phi_dlp / phi_cfie;
 #                                  compute_psi and wavefunction for BasisEigenstate (including the one-hot states of
@@ -37,7 +37,7 @@
 
 using StaticArrays
 using SpecialFunctions: besselj, hankelh1
-using QuantumBilliards: pad_limits, rectify_grid, boundary_limits, _debroglie_grid_size, _is_inside_full,
+using QuantumBilliards: pad_limits, rectify_grid, boundary_limits, debroglie_grid_size, _is_inside_full,
                         _wavefunction_grid, _mask_fill, _bim_kernel, ϕ_slp, ϕ_dlp, ϕ_cfie, compute_psi
 
 const WF_J01 = 2.404825557695773      # first zero of J0
@@ -99,13 +99,13 @@ wf_bim_density_state(k) = BIMEigenstate(k, ones(WF_NODES), 1e-9, WF_PTS)
     @test @inferred(pad_limits((0.0, 1.0), (0.0, 2.0))) isa Tuple{Tuple{Float64,Float64},Tuple{Float64,Float64}}
 end
 
-@testset "_debroglie_grid_size" begin
-    @test _debroglie_grid_size(2pi, 1000.0, 1.0) == 1000                        # round(k d b / 2 pi)
-    @test _debroglie_grid_size(2pi, 1000.0, 2.0) == 2000
-    @test _debroglie_grid_size(pi, 1000.0, 1.0) == 512                         # round(...) = 500, floored at 512
-    @test _debroglie_grid_size(3.0, 4.0, 5.0) == 512                           # small systems get the minimum
-    @test _debroglie_grid_size(2pi, 513.0, 1.0) == 513
-    @test _debroglie_grid_size(1.0, 1.0, 1.0) isa Int
+@testset "debroglie_grid_size" begin
+    @test debroglie_grid_size(2pi, 1000.0, 1.0) == 1000                        # round(k d b / 2 pi)
+    @test debroglie_grid_size(2pi, 1000.0, 2.0) == 2000
+    @test debroglie_grid_size(pi, 1000.0, 1.0) == 512                         # round(...) = 500, floored at 512
+    @test debroglie_grid_size(3.0, 4.0, 5.0) == 512                           # small systems get the minimum
+    @test debroglie_grid_size(2pi, 513.0, 1.0) == 513
+    @test debroglie_grid_size(1.0, 1.0, 1.0) isa Int
 end
 
 @testset "rectify_grid" begin
@@ -677,8 +677,8 @@ end
         # the grid size has a floor of 512 points, so ppw must be large enough to exceed it
         psi, x, y = wavefunction(st, WF_CIRCLE; ppw=1500.0, inside_only=false)
         @test size(psi) == (length(x), length(y))
-        @test length(x) == _debroglie_grid_size(k, x[end] - x[1], 1500.0) > 512
-        @test length(y) == _debroglie_grid_size(k, y[end] - y[1], 1500.0) > 512
+        @test length(x) == debroglie_grid_size(k, x[end] - x[1], 1500.0) > 512
+        @test length(y) == debroglie_grid_size(k, y[end] - y[1], 1500.0) > 512
         psi5, x5, _ = wavefunction(st, WF_CIRCLE; inside_only=false)
         @test length(x) > length(x5)
         @test psi ≈ besselj.(0, k .* wf_radius(x, y)) atol = 1e-12

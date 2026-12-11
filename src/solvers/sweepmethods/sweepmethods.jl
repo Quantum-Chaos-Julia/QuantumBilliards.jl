@@ -237,15 +237,15 @@ end
 ################################################################################
 
 """
-    _boundary_orbits(solver::AbsBIMSolver, pts::BoundaryPoints{T}, billiard::Bi) where {T<:Real,Bi<:AbsBilliard} → SymmetryOrbitMap{T}
+    boundary_orbits(solver::AbsBIMSolver, pts::BoundaryPoints{T}, billiard::Bi) where {T<:Real,Bi<:AbsBilliard} → SymmetryOrbitMap{T}
 
 Symmetry orbit map of the complete boundary `pts` for a solver with an active
 symmetry: the construction-derived map of a single closed curve
 (`_fold_boundary`) or the combined map of a `CompositeBIMSolver`
 (`_composite_symmetry_orbits`).
 """
-function _boundary_orbits(solver::AbsBIMSolver, pts::BoundaryPoints{T}, billiard::Bi) where {T<:Real,Bi<:AbsBilliard}
-    solver.symmetry === nothing && throw(ArgumentError("_boundary_orbits requires a nontrivial symmetry"))
+function boundary_orbits(solver::AbsBIMSolver, pts::BoundaryPoints{T}, billiard::Bi) where {T<:Real,Bi<:AbsBilliard}
+    solver.symmetry === nothing && throw(ArgumentError("boundary_orbits requires a nontrivial symmetry"))
     return solver isa BarrierBIMSolver ? _barrier_symmetry_orbits(T, solver, pts) : solver isa CompositeBIMSolver ? _composite_symmetry_orbits(T, solver, pts) : _fold_boundary(T, billiard, length(pts), solver.symmetry, solver.sym_characters)
 end
 
@@ -277,7 +277,7 @@ function symmetrize_layer_density(solver::AbsBIMSolver, layer_density::AbstractV
     Nfull = length(pts)
     length(layer_density) == Nfull && return layer_density
     solver.symmetry === nothing && throw(DimensionMismatch("Boundary data has length $(length(layer_density)); expected full length $Nfull because no symmetry is active"))
-    orbits = _boundary_orbits(solver, pts, billiard)
+    orbits = boundary_orbits(solver, pts, billiard)
     Nred = fundamental_size(orbits)
     length(layer_density) == Nred || throw(DimensionMismatch("Boundary data has length $(length(layer_density)); expected reduced $Nred or full $Nfull"))
     S = promote_type(N, Complex{T})
@@ -315,7 +315,7 @@ fundamental orbit nodes is expanded with the orbit phases by
 """
 function _bim_normal_derivative(solver::AbsBIMSolver, pts::BoundaryPoints{T}, lvec::AbstractVector, billiard::Bi) where {T<:Real,Bi<:AbsBilliard}
     solver.symmetry === nothing && return lvec ./ pts.ds
-    fund = _boundary_orbits(solver, pts, billiard).fundamental_indices
+    fund = boundary_orbits(solver, pts, billiard).fundamental_indices
     return symmetrize_layer_density(solver, lvec ./ pts.ds[fund], pts, billiard)
 end
 

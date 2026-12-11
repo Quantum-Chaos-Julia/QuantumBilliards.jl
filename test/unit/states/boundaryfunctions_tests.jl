@@ -44,7 +44,7 @@ using StaticArrays
 using LinearAlgebra: norm, dot
 using SpecialFunctions: besselj
 using QuantumBilliards: regularize!, _rellich, gradient_matrices, get_boundary_curves_with_ignored, FourierNodes,
-                        boundary_coords, apply_symmetries_to_boundary_points, _debroglie_grid_size
+                        boundary_coords, apply_symmetries_to_boundary_points, debroglie_grid_size
 
 const BF_J01 = 2.404825557695773       # first zero of J0
 const BF_J02 = 5.520078110286311       # second zero of J0
@@ -135,12 +135,12 @@ function bf_normalized_u(ref; copies=4)
 end
 
 # Boundary points (positions, normals, s, ds) of a basis state, rebuilt from the billiard and basis in the way the basis
-# boundary_function samples them: FourierNodes, N = _debroglie_grid_size, unfolded by the basis symmetries. A BoundaryFunction
+# boundary_function samples them: FourierNodes, N = debroglie_grid_size, unfolded by the basis symmetries. A BoundaryFunction
 # stores only u, s and ds, so the positions and normals needed by the identities below come from here.
 function bf_basis_pts(st, billiard; ppw=5.0)
     boundary = get_boundary_curves_with_ignored(billiard)
     lengths = [crv.length for crv in boundary]
-    N = _debroglie_grid_size(st.k, CompositeCurve(boundary).length, ppw)
+    N = debroglie_grid_size(st.k, CompositeCurve(boundary).length, ppw)
     pts = boundary_coords(billiard, FourierNodes([2, 3, 5], lengths), N)
     return isnothing(st.basis.symmetries) ? pts : apply_symmetries_to_boundary_points(pts, st.basis.symmetries, billiard)
 end
