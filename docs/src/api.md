@@ -77,6 +77,7 @@ GlobalCornerGrading
 DoubleLayerPotentialSolver
 CombinedFieldIntegralEquationSolver
 CompositeBIMSolver
+BarrierBIMSolver
 ExpandedBIMSolver
 BeynSolver
 CORKSolver
@@ -94,6 +95,7 @@ generalized_eigen
 generalized_eigvals
 sm_results
 solve_vectors
+solve_left_vectors
 solve_state
 weyl_window_width
 plan_weyl_windows
@@ -156,6 +158,8 @@ get_boundary_curves_with_ignored
 boundary_function
 momentum_function
 husimi_function
+boundary_states
+compute_boundary_functions
 pad_limits
 rectify_grid
 apply_symmetries_to_wavefunction

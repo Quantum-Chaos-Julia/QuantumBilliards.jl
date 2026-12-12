@@ -14,9 +14,36 @@ with the boundary condition $\psi_n|_{\partial \mathcal{B}}=0$. Thus we find the
 The library implements extremely efficient numerical methods for computing the spectra (wavenumbers) and states (represented as wavefunctions) allowing us to compute up to a millions of eigenstates!
 Each method has its own strengths and limitations and is more suitable for specific use cases for instance either sacrificing some accuracy for computation speed or vice versa. 
 
-The Tutorial section explains how to get started using QuantumBilliards.
+The [Quickstart](quickstart.md) computes the spectrum and states of a triangle in a few lines;
+the [Manual](manual/billiards.md) explains each part in detail.
 
-See the API section for the complete documentation on all the exported types and functions. 
+See the [API](api.md) for the complete documentation of all exported types and functions.
+Billiard geometry (curves, domains, holes, symmetries, the billiard catalogue) is documented in the
+[BilliardGeometry.jl manual](@extref BilliardGeometry BilliardGeometry.jl).
+
+## How the pieces fit
+A computation combines a billiard from `BilliardGeometry.jl`, a solver and,
+for basis solvers, a basis. Boundary-integral solvers such as
+[`BeynSolver`](@ref) and [`CORKSolver`](@ref) wrap a kernel
+([`DoubleLayerPotentialSolver`](@ref), [`CombinedFieldIntegralEquationSolver`](@ref)
+or [`CompositeBIMSolver`](@ref)); basis solvers such as
+[`VerginiSaracenoSolver`](@ref) use a basis such as [`FourierBessel`](@ref),
+[`CornerAdaptedFourierBessel`](@ref) or [`RealPlaneWaves`](@ref).
+[`compute_spectrum`](@ref) returns a [`SpectralData`](@ref) from which
+[`wavefunction`](@ref), [`boundary_function`](@ref) and
+[`husimi_function`](@ref) reconstruct the states and return the sampled function
+objects [`Wavefunction`](@ref), [`BoundaryFunction`](@ref) and
+[`HusimiFunction`](@ref) (one object per state, a vector of objects for a whole
+[`SpectralData`](@ref)).
+
+```julia
+using QuantumBilliards, BilliardGeometry
+billiard = C3Billiard(0.2)
+kernel = DoubleLayerPotentialSolver(8.0, billiard)
+solver = BeynSolver(kernel; nlevels = 10)
+k1, k2 = k_range_for_states(billiard, 250, 257)
+spectrum = compute_spectrum(solver, billiard, k1, k2)
+```
 ## Package features
 - General purpose solvers that can handle arbitrary billiard tables - seamless integration with BilliardGeometry.jl
 - State of the art billiard solvers featuring all the most efficient solution methods: Vergini-Saraceno scaling, expanded BIM, Beyn's contour method and CORK.
@@ -28,4 +55,5 @@ See the API section for the complete documentation on all the exported types and
 
 ## Contents
 ```@contents
+Depth = 1
 ```

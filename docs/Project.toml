@@ -1,8 +1,14 @@
 [deps]
 BilliardGeometry = "944b2192-ee8e-4a70-bd94-055ac7d6d7d6"
+BilliardGeometryPlotting = "9e1ebd4c-c155-4ea6-bffd-1bd4499168a8"
+CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+DocumenterInterLinks = "d12716ef-a0f6-4df4-a9f1-a5a34e75c656"
 LiveServer = "16fef848-5104-11e9-1b77-fb7a48bbb589"
+QBPlotting = "a50bc852-beb5-40ff-a672-4f5d40e42ddb"
+QCPlotting = "2c4b344f-3c5d-41aa-9835-6075adc3dc32"
 QuantumBilliards = "7c03dc60-f10f-4d5b-b776-32bcaab55394"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [compat]
-Documenter = "1.1"
+Documenter = "1"
